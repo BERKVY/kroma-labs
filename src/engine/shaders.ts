@@ -268,3 +268,60 @@ void main() {
 
   outColor = vec4(clamp(c, 0.0, 1.0), 1.0);
 }`;
+
+/**
+ * Display P3 → sRGB perceptual gamut mapping (runs once per wide-gamut source).
+ * Input texels carry P3-encoded values (unpackColorSpace = "display-p3"). We
+ * linearise, convert primaries, compress out-of-gamut distances toward the
+ * achromatic axis (ACES RGC curve) and shoulder any brightness the matrix
+ * created, so saturated iPhone reds / greens / cyans keep their gradation on
+ * sRGB screens instead of clipping flat.
+ */
+export const GAMUT_FRAG = /* glsl */ `#version 300 es
+precision highp float;
+in vec2 v_uv;
+out vec4 outColor;
+uniform sampler2D u_src;
+
+// Column-major P3(D65) → sRGB(D65); rows sum to 1, so white stays white.
+const mat3 P3_TO_SRGB = mat3(
+  1.2249401, -0.0420569, -0.0196376,
+ -0.2249404,  1.0420571, -0.0786361,
+  0.0,        0.0,        1.0982735);
+
+const float THR = 0.8;
+const float LIM = 1.23;
+const float PWR = 1.2;
+
+vec3 toLinear(vec3 c) {
+  return mix(c / 12.92, pow((max(c, 0.0) + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
+}
+vec3 toSrgb(vec3 c) {
+  c = clamp(c, 0.0, 1.0);
+  return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+}
+float compressD(float d) {
+  if (d < THR) return d;
+  float s = (LIM - THR) / pow(pow((1.0 - THR) / (LIM - THR), -PWR) - 1.0, 1.0 / PWR);
+  float x = (d - THR) / s;
+  return THR + s * x / pow(1.0 + pow(x, PWR), 1.0 / PWR);
+}
+
+void main() {
+  vec3 p3 = toLinear(texture(u_src, v_uv).rgb);
+  float peak = max(p3.r, max(p3.g, p3.b));
+  vec3 c = P3_TO_SRGB * p3;
+  float ach = max(c.r, max(c.g, c.b));
+  if (ach > 1e-6) {
+    vec3 d = (ach - c) / ach;
+    d = vec3(compressD(d.r), compressD(d.g), compressD(d.b));
+    c = ach - d * ach;
+    // Soft highlight roll-off of matrix-created over-range.
+    float r = ach / max(peak, 1e-6);
+    if (r > 1.0) {
+      float target = min(1.0, peak * (1.0 + 0.12 * tanh((r - 1.0) / 0.12)));
+      c *= target / ach;
+    }
+  }
+  outColor = vec4(toSrgb(c), 1.0);
+}`;

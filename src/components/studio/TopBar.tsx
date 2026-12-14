@@ -1,6 +1,6 @@
 "use client";
 
-import { Moon, Send, Sun } from "lucide-react";
+import { MonitorSmartphone, Moon, Send, Sun } from "lucide-react";
 import { useTheme } from "next-themes";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -8,6 +8,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { activeItem, store, useStudio } from "./store";
 import { IconSwap } from "./motion/IconSwap";
 import { ShimmerText } from "./motion/ShimmerText";
+import { APP_VERSION } from "./ChangelogModal";
 
 export function useThemeSwitch() {
   const { resolvedTheme, setTheme } = useTheme();
@@ -25,6 +26,8 @@ export function useThemeSwitch() {
 
 export function TopBar() {
   const item = useStudio(activeItem);
+  const bridgeLive = useStudio((s) => s.bridge.status === "online" && (!!s.bridge.device || Object.keys(s.bridge.incoming).length > 0));
+  const watching = useStudio((s) => s.watch.active);
   const { dark, toggle } = useThemeSwitch();
 
   return (
@@ -34,6 +37,15 @@ export function TopBar() {
         <span className="font-mono text-[13px] tracking-[0.18em] text-accent-gold">{"//"}</span>
         <span className="font-mono text-[13px] tracking-[0.18em] text-muted-foreground">LABS</span>
       </div>
+      <button
+        type="button"
+        onClick={() => store.set({ changelogOpen: true })}
+        className="rounded-full border border-border px-1.5 py-px font-mono text-[10px] text-muted-foreground tabular-nums transition-colors hover:border-accent-gold/50 hover:text-foreground"
+        aria-label={`Version ${APP_VERSION} — what's new`}
+        title="What's new"
+      >
+        v{APP_VERSION}
+      </button>
       <span className="hidden h-4 w-px bg-hairline md:block" />
       <span className="hidden max-w-[28ch] truncate text-[12px] text-muted-foreground md:block">
         {item ? item.name : "No frame loaded"}
@@ -47,6 +59,17 @@ export function TopBar() {
           </span>
           <ShimmerText className="font-mono text-[10px] font-medium tracking-[0.14em]">PRO ENGINE // sRGB LOCKED</ShimmerText>
         </span>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button variant="ghost" size="icon-sm" className="relative" aria-label="Device & Media Hub" onClick={() => store.set({ hubOpen: true })}>
+              <MonitorSmartphone />
+              {(bridgeLive || watching) && (
+                <span className="absolute top-1 right-1 size-1.5 rounded-full bg-emerald-500 ring-2 ring-panel" />
+              )}
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>Device &amp; Media Hub — iPhone Wi-Fi, USB-C, paste</TooltipContent>
+        </Tooltip>
         <Tooltip>
           <TooltipTrigger asChild>
             <Button variant="ghost" size="icon-sm" aria-label="IG Web Pro Delivery" onClick={() => store.set({ igModalOpen: true })}>

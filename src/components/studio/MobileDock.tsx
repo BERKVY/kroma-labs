@@ -2,12 +2,12 @@
 
 import { useState } from "react";
 import { motion } from "framer-motion";
-import { GalleryHorizontal, Info, SlidersHorizontal, Send, Sparkles } from "lucide-react";
+import { GalleryHorizontal, Info, MonitorSmartphone, SlidersHorizontal, Send, Sparkles } from "lucide-react";
 import { Drawer, DrawerContent, DrawerDescription, DrawerHeader, DrawerTitle } from "@/components/ui/drawer";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
 import { exportActive } from "./actions";
-import { activeItem, useStudio } from "./store";
+import { activeItem, store, useStudio } from "./store";
 import { ControlPanel } from "./ControlPanel";
 import { DeliveryWizard } from "./DeliveryWizard";
 import { PresetStack } from "./PresetStack";
@@ -42,6 +42,16 @@ export function MobileDock() {
         </div>
         <div className="flex items-center gap-2">
           <nav className="flex flex-1 items-center justify-between" aria-label="Studio panels">
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.9 }}
+              transition={SPRING}
+              onClick={() => store.set({ hubOpen: true })}
+              className="flex min-w-12 flex-col items-center gap-0.5 rounded-lg px-1.5 py-1.5 text-muted-foreground"
+            >
+              <MonitorSmartphone className="size-[18px]" />
+              <span className="text-[10px]">Import</span>
+            </motion.button>
             {TABS.map(({ key, label: l, icon: Icon }) => (
               <motion.button
                 key={key}
@@ -50,7 +60,7 @@ export function MobileDock() {
                 transition={SPRING}
                 onClick={() => setSheet(key)}
                 className={cn(
-                  "flex min-w-14 flex-col items-center gap-0.5 rounded-lg px-2 py-1.5 text-muted-foreground",
+                  "flex min-w-12 flex-col items-center gap-0.5 rounded-lg px-1.5 py-1.5 text-muted-foreground",
                   sheet === key && "text-foreground",
                 )}
               >

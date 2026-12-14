@@ -6,11 +6,13 @@ import {
   Columns2,
   Film,
   Frame,
+  GalleryHorizontalEnd,
   Grid3x3,
   Maximize,
   Pause,
   Play,
   ScanLine,
+  Smartphone,
   Square,
   Upload,
 } from "lucide-react";
@@ -28,6 +30,7 @@ import { IconSwap } from "./motion/IconSwap";
 import { NumberPop } from "./motion/NumberPop";
 import { useShake } from "./motion/useShake";
 import { SPRING } from "./motion/spring";
+import { SocialMockup } from "./SocialMockup";
 
 const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 8;
@@ -49,6 +52,7 @@ export function CanvasViewport() {
   const item = useStudio(activeItem);
   const anyDecoding = useStudio((s) => s.items.some((i) => i.status === "decoding"));
   const view = useStudio((s) => s.view);
+  const mockupMode = useStudio((s) => s.mockup.mode);
   const engineError = useStudio((s) => s.engineError);
   const invalidPulse = useStudio((s) => s.invalidPulse);
   const fillMode = useStudio((s) => s.delivery.fillMode);
@@ -344,6 +348,36 @@ export function CanvasViewport() {
           </TooltipTrigger>
           <TooltipContent>{platform.label} crop &amp; safe-zone guide</TooltipContent>
         </Tooltip>
+        <span className="mx-0.5 h-4 w-px bg-hairline" />
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              variant={mockupMode !== "off" ? "secondary" : "ghost"}
+              size="icon-sm"
+              aria-label="Toggle Instagram feed / story mockup"
+              aria-pressed={mockupMode !== "off"}
+              disabled={!item || item.kind !== "image"}
+              onClick={() => store.set((s) => ({ mockup: { ...s.mockup, mode: s.mockup.mode === "off" ? "feed" : "off" } }))}
+            >
+              <Smartphone />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>Feed &amp; Story mockup — dark #000 / light #FFF</TooltipContent>
+        </Tooltip>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Seamless carousel splitter"
+              disabled={!item || item.kind !== "image"}
+              onClick={() => store.set({ carouselOpen: true })}
+            >
+              <GalleryHorizontalEnd />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>Seamless Carousel — split into 4:5 slides</TooltipContent>
+        </Tooltip>
         {video && (
           <Button
             variant="ghost"
@@ -522,6 +556,9 @@ export function CanvasViewport() {
           </div>
         )}
       </div>
+
+      {/* Feed / Story frame simulator (sits over the stage, under the toolbar) */}
+      <SocialMockup />
 
       <input
         ref={fileInput}

@@ -43,7 +43,7 @@ export function flagInvalid(message: string) {
   notify.error(message);
 }
 
-export async function importFiles(list: FileList | File[]) {
+export async function importFiles(list: FileList | File[], origin: MediaItem["origin"] = "local") {
   const files = Array.from(list);
   const cubes = files.filter((f) => /\.cube$/i.test(f.name));
   const jsons = files.filter((f) => /\.json$/i.test(f.name));
@@ -73,11 +73,17 @@ export async function importFiles(list: FileList | File[]) {
       bytes: file.size,
       params: defaultParams(),
       presetId: null,
+      origin,
     });
   }
-  if (!accepted.length) return;
+  if (!accepted.length) return [];
   store.set((s) => ({ items: [...s.items, ...accepted] }));
+  await decodeItems(accepted);
+  return accepted.map((a) => a.id);
+}
 
+/** Decode queued items (also used by crash recovery, which restores ids + grades). */
+export async function decodeItems(accepted: MediaItem[]) {
   for (const item of accepted) {
     try {
       const d = await decodeMedia(item.file);
@@ -102,7 +108,7 @@ export async function importFiles(list: FileList | File[]) {
   }
 }
 
-function patchItem(id: string, patch: Partial<MediaItem>) {
+export function patchItem(id: string, patch: Partial<MediaItem>) {
   store.set((s) => ({ items: s.items.map((i) => (i.id === id ? { ...i, ...patch } : i)) }));
 }
 
@@ -132,7 +138,12 @@ export function removeItem(id: string) {
   }
   const items = s.items.filter((i) => i.id !== id);
   const nextActive = s.activeId === id ? (items.find((i) => i.status === "ready")?.id ?? null) : s.activeId;
-  store.set({ items, activeId: nextActive, params: items.find((i) => i.id === nextActive)?.params ?? defaultParams() });
+  store.set({
+    items,
+    activeId: nextActive,
+    selectedIds: s.selectedIds.filter((x) => x !== id),
+    params: items.find((i) => i.id === nextActive)?.params ?? defaultParams(),
+  });
 }
 
 // -------------------------------------------------------------- params --
@@ -163,9 +174,45 @@ export function applyPreset(p: Preset) {
   notify.info(`Preset applied — ${p.name}`);
 }
 export function syncGradeToAll() {
+  syncGrade("all");
+}
+
+/** Lightroom-style Sync: copy the working grade to the selected (or all) frames. */
+export function syncGrade(scope: "selected" | "all") {
+  commitParams();
   const s = store.get();
-  store.set({ items: s.items.map((i) => ({ ...i, params: s.params })) });
-  notify.success(`Grade synced to ${s.items.length} frame${s.items.length === 1 ? "" : "s"}`);
+  const targets = new Set(scope === "all" ? s.items.map((i) => i.id) : s.selectedIds);
+  if (s.activeId) targets.delete(s.activeId);
+  if (!targets.size) return flagInvalid(scope === "selected" ? "Select frames in the filmstrip first (Ctrl/⌘-click)" : "Import more frames to sync to");
+  const presetId = activeItem(s)?.presetId ?? null;
+  store.set({ items: s.items.map((i) => (targets.has(i.id) ? { ...i, params: s.params, presetId } : i)) });
+  notify.success(`Grade synced to ${targets.size} frame${targets.size === 1 ? "" : "s"}`);
+}
+
+// ------------------------------------------------------------ selection --
+let anchorId: string | null = null;
+export function toggleSelect(id: string, mode: "toggle" | "range") {
+  const s = store.get();
+  if (mode === "range" && anchorId) {
+    const ids = s.items.map((i) => i.id);
+    const [a, b] = [ids.indexOf(anchorId), ids.indexOf(id)].sort((x, y) => x - y);
+    if (a >= 0 && b >= 0) {
+      const range = ids.slice(a, b + 1);
+      store.set({ selectedIds: Array.from(new Set([...s.selectedIds, ...range])) });
+      return;
+    }
+  }
+  anchorId = id;
+  store.set({
+    selectedIds: s.selectedIds.includes(id) ? s.selectedIds.filter((x) => x !== id) : [...s.selectedIds, id],
+  });
+}
+export function selectAll() {
+  store.set((s) => ({ selectedIds: s.items.filter((i) => i.status === "ready").map((i) => i.id) }));
+}
+export function clearSelection() {
+  anchorId = null;
+  store.set({ selectedIds: [] });
 }
 
 // ---------------------------------------------------------------- LUTs --
@@ -436,34 +483,69 @@ export async function exportActive() {
   }
 }
 
-export async function exportBatch() {
+/**
+ * Batch delivery. Exports the selection (or every ready frame) with each frame's
+ * own grade, then hands back one .zip (STORE — JPEG/MP4 are already compressed)
+ * or individual downloads when zipping is switched off.
+ */
+export async function exportBatch(scope: "selected" | "all" = "all") {
   const s = store.get();
   if (s.job.status === "working") return;
   commitParams();
-  const ready = store.get().items.filter((i) => i.status === "ready");
+  const st0 = store.get();
+  const pool = st0.items.filter((i) => i.status === "ready");
+  const ready = scope === "selected" && st0.selectedIds.length ? pool.filter((i) => st0.selectedIds.includes(i.id)) : pool;
   if (!ready.length) return flagInvalid("Nothing to export yet");
+  const zipIt = st0.zipBatch && ready.length > 1;
   setJob({ status: "working", label: "Batch", progress: 0, steps: [], batch: { done: 0, total: ready.length } });
-  let ok = 0;
+  const results: ExportResult[] = [];
   for (const [i, item] of ready.entries()) {
     try {
-      setJob({ label: `Encoding ${i + 1}/${ready.length}`, batch: { done: i, total: ready.length } });
+      setJob({ label: `Encoding ${i + 1}/${ready.length}`, batch: { done: i, total: ready.length }, steps: [] });
       const r = await exportOne(item);
       store.set((st) => ({ lastExport: r, exports: [r, ...st.exports].slice(0, 24) }));
       patchItem(item.id, { exportedAt: Date.now() });
-      downloadBlob(r.blob, r.fileName);
-      ok++;
-      await new Promise((res) => setTimeout(res, 350)); // let the browser queue downloads
+      results.push(r);
+      if (!zipIt) {
+        downloadBlob(r.blob, r.fileName);
+        await new Promise((res) => setTimeout(res, 350)); // let the browser queue downloads
+      }
     } catch (err) {
       notify.error(`${item.name}: ${err instanceof Error ? err.message : "failed"}`);
     }
   }
   restoreActiveSource();
+  if (zipIt && results.length) {
+    setJob({ label: "Packing .zip", progress: 0.98 });
+    const zip = await zipResults(results.map((r) => ({ name: r.fileName, blob: r.blob })));
+    downloadBlob(zip, `KROMA_batch_${stamp()}.zip`);
+  }
+  const ok = results.length;
   setJob({ status: "done", label: "Exported", progress: 1, batch: { done: ok, total: ready.length } });
   if (ok) store.set((st) => ({ confettiPulse: st.confettiPulse + 1 }));
-  notify.success(`Batch complete — ${ok}/${ready.length} delivered`);
+  notify.success(`Batch complete — ${ok}/${ready.length} delivered${zipIt && ok ? " as .zip" : ""}`);
   setTimeout(() => {
     if (store.get().job.status !== "working") setJob({ status: "idle", batch: null });
   }, 3200);
+}
+
+export function stamp(d = new Date()) {
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+
+/** Zip without recompressing (STORE): delivery files are already entropy-coded. */
+export async function zipResults(files: { name: string; blob: Blob }[]) {
+  const JSZip = (await import("jszip")).default;
+  const zip = new JSZip();
+  const used = new Set<string>();
+  for (const f of files) {
+    let name = f.name;
+    for (let n = 2; used.has(name); n++) name = f.name.replace(/(\.[^.]+)$/, `_${n}$1`);
+    used.add(name);
+    zip.file(name, f.blob, { binary: true });
+  }
+  return zip.generateAsync({ type: "blob", compression: "STORE", mimeType: "application/zip" });
 }
 
 export async function copyImageToClipboard(r: ExportResult) {

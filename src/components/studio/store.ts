@@ -27,6 +27,8 @@ export interface MediaItem {
   params: GradeParams;
   presetId: string | null;
   exportedAt?: number;
+  /** Where it came from — shown in the filmstrip. */
+  origin?: "local" | "wifi" | "folder" | "paste" | "restored";
 }
 
 export interface LutEntry {
@@ -60,6 +62,25 @@ export interface ExportResult {
   mode: string;
   notes: string[];
 }
+
+export interface BridgeState {
+  status: "connecting" | "online" | "unavailable" | "offline";
+  device: string | null;
+  incoming: Record<string, { name: string; received: number; total: number }>;
+  received: number;
+}
+
+export interface WatchState {
+  name: string | null;
+  active: boolean;
+  files: number;
+  imported: number;
+  lastScan: number | null;
+  error: string | null;
+  canResume: boolean;
+}
+
+export type MockupMode = "off" | "feed" | "story";
 
 export type ControlTab = "light" | "color" | "hsl" | "curve" | "detail";
 
@@ -110,6 +131,15 @@ export interface StudioState {
   invalidPulse: number;
   confettiPulse: number;
   engineError: string | null;
+  selectedIds: string[];
+  hubOpen: boolean;
+  changelogOpen: boolean;
+  carouselOpen: boolean;
+  mockup: { mode: MockupMode; bg: "dark" | "light" };
+  bridge: BridgeState;
+  watch: WatchState;
+  zipBatch: boolean;
+  restored: boolean;
 }
 
 const initial: StudioState = {
@@ -144,6 +174,15 @@ const initial: StudioState = {
   invalidPulse: 0,
   confettiPulse: 0,
   engineError: null,
+  selectedIds: [],
+  hubOpen: false,
+  changelogOpen: false,
+  carouselOpen: false,
+  mockup: { mode: "off", bg: "dark" },
+  bridge: { status: "connecting", device: null, incoming: {}, received: 0 },
+  watch: { name: null, active: false, files: 0, imported: 0, lastScan: null, error: null, canResume: false },
+  zipBatch: true,
+  restored: false,
 };
 
 let state: StudioState = initial;

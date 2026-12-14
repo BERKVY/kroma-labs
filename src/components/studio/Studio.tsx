@@ -18,6 +18,14 @@ import { Telemetry } from "./Telemetry";
 import { MobileDock } from "./MobileDock";
 import { IgDeliveryModal } from "./IgDeliveryModal";
 import { Confetti } from "./motion/Confetti";
+import { DeviceHub } from "./DeviceHub";
+import { ChangelogModal } from "./ChangelogModal";
+import { CarouselDialog } from "./CarouselDialog";
+import { connectBridge } from "./bridgeClient";
+import { checkResumable, filesFromClipboard, filesFromDataTransfer } from "./folderWatch";
+import { restoreWorkspace, startAutoSave } from "./persistence";
+
+let booted = false;
 
 function useMediaQuery(q: string) {
   const [match, setMatch] = useState<boolean | null>(null);
@@ -34,13 +42,37 @@ function useMediaQuery(q: string) {
 const setView = (patch: Partial<ReturnType<typeof store.get>["view"]>) =>
   store.set((s) => ({ view: { ...s.view, ...patch } }));
 
-export function Studio() {
+export function Studio({ changelog }: { changelog: string }) {
   const desktop = useMediaQuery("(min-width: 1024px)");
   const confetti = useStudio((s) => s.confettiPulse);
   const [dragging, setDragging] = useState(false);
 
+  // Boot: presets → crash recovery → auto-save → Wi-Fi bridge → folder resume.
   useEffect(() => {
     hydrate();
+    const stopSave = startAutoSave();
+    if (!booted) {
+      booted = true; // StrictMode runs effects twice in dev — restore exactly once
+      restoreWorkspace();
+      checkResumable();
+    }
+    const stopBridge = connectBridge();
+    return () => {
+      stopSave();
+      stopBridge();
+    };
+  }, []);
+
+  // Channel 3: Ctrl/⌘+V anywhere pastes images / screenshots into the filmstrip.
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const files = filesFromClipboard(e);
+      if (!files.length) return; // plain text paste into inputs stays untouched
+      e.preventDefault();
+      importFiles(files, "paste");
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
   }, []);
 
   // Keyboard: hold "\" to peek original, hold Alt/Option for the sharpening mask.
@@ -83,11 +115,14 @@ export function Studio() {
       if (!depth) setDragging(false);
     };
     const over = (e: DragEvent) => e.preventDefault();
-    const drop = (e: DragEvent) => {
+    const drop = async (e: DragEvent) => {
       e.preventDefault();
       depth = 0;
       setDragging(false);
-      if (e.dataTransfer?.files.length) importFiles(e.dataTransfer.files);
+      if (!e.dataTransfer) return;
+      // Whole folders / batches: flatten directory entries before importing.
+      const files = await filesFromDataTransfer(e.dataTransfer);
+      if (files.length) importFiles(files);
     };
     window.addEventListener("dragenter", enter);
     window.addEventListener("dragleave", leave);
@@ -153,13 +188,16 @@ export function Studio() {
       )}
 
       <IgDeliveryModal />
+      <DeviceHub />
+      <CarouselDialog />
+      <ChangelogModal markdown={changelog} />
       <Confetti pulse={confetti} />
 
       {dragging && (
         <div className="pointer-events-none fixed inset-0 z-[80] grid place-items-center bg-background/70 backdrop-blur-sm">
           <div className="rounded-2xl border border-dashed border-accent-gold px-10 py-8 text-center">
             <p className="text-lg font-semibold">Release to import</p>
-            <p className="mt-1 font-mono text-[11px] tracking-wider text-muted-foreground">PHOTOS · HEIC · DNG · VIDEO · .CUBE · PRESETS</p>
+            <p className="mt-1 font-mono text-[11px] tracking-wider text-muted-foreground">PHOTOS · HEIC · DNG · VIDEO · FOLDERS · .CUBE · PRESETS</p>
           </div>
         </div>
       )}

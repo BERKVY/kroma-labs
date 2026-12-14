@@ -8,7 +8,7 @@
  * The blur base only depends on the source, so for stills it is rebuilt once
  * per image; slider drags only re-run the single grade pass (≈1 draw call).
  */
-import { BLUR_FRAG, GRADE_FRAG, VERT } from "./shaders";
+import { BLUR_FRAG, GAMUT_FRAG, GRADE_FRAG, VERT } from "./shaders";
 import { bakeCurveTexture, CURVE_RES } from "./curve";
 import { HSL_CHANNELS, type GradeParams, defaultParams } from "./params";
 import type { CubeLut } from "./cubeLut";
@@ -56,6 +56,11 @@ export class GradingEngine {
 
   private gradeProg: WebGLProgram;
   private blurProg: WebGLProgram;
+  private gamutProg: WebGLProgram;
+  private p3Tex: WebGLTexture;
+  private gamutFbo: WebGLFramebuffer;
+  /** Colour space of the current source ("p3" sources are gamut-mapped on upload). */
+  sourceGamut: "srgb" | "p3" = "srgb";
   private vao: WebGLVertexArrayObject;
   private uniforms = new Map<string, WebGLUniformLocation | null>();
 
@@ -99,13 +104,14 @@ export class GradingEngine {
 
     this.gradeProg = this.program(VERT, GRADE_FRAG);
     this.blurProg = this.program(VERT, BLUR_FRAG);
+    this.gamutProg = this.program(VERT, GAMUT_FRAG);
 
     this.vao = gl.createVertexArray()!;
     gl.bindVertexArray(this.vao);
     const buf = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
-    for (const prog of [this.gradeProg, this.blurProg]) {
+    for (const prog of [this.gradeProg, this.blurProg, this.gamutProg]) {
       const loc = gl.getAttribLocation(prog, "a_pos");
       if (loc >= 0) {
         gl.enableVertexAttribArray(loc);
@@ -114,6 +120,8 @@ export class GradingEngine {
     }
 
     this.srcTex = gl.createTexture()!;
+    this.p3Tex = gl.createTexture()!;
+    this.gamutFbo = gl.createFramebuffer()!;
     this.curveTex = gl.createTexture()!;
     this.lutTex = gl.createTexture()!;
     this.uploadCurves();
@@ -186,16 +194,76 @@ export class GradingEngine {
     const gl = this.gl;
     this.srcW = w;
     this.srcH = h;
+    const p3 = typeof HTMLCanvasElement !== "undefined" && src instanceof HTMLCanvasElement && src.dataset.kromaGamut === "p3";
+    this.sourceGamut = p3 ? "p3" : "srgb";
+    if (p3) {
+      this.uploadP3(src, w, h);
+    } else {
+      gl.bindTexture(gl.TEXTURE_2D, this.srcTex);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, src);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    }
     gl.bindTexture(gl.TEXTURE_2D, this.srcTex);
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, src);
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     gl.generateMipmap(gl.TEXTURE_2D);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     this.buildBlur();
+  }
+
+  /**
+   * Wide-gamut path: upload the P3 values untouched, then run the perceptual
+   * P3 → sRGB gamut-mapping pass into the working texture.
+   */
+  private uploadP3(src: HTMLCanvasElement, w: number, h: number) {
+    const gl = this.gl;
+    const cs = gl as unknown as { unpackColorSpace?: string };
+    let tagged = false;
+    try {
+      cs.unpackColorSpace = "display-p3";
+      tagged = cs.unpackColorSpace === "display-p3";
+    } catch {
+      tagged = false;
+    }
+    gl.bindTexture(gl.TEXTURE_2D, this.p3Tex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, src);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    try {
+      cs.unpackColorSpace = "srgb";
+    } catch {
+      /* noop */
+    }
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+    gl.bindTexture(gl.TEXTURE_2D, this.srcTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    if (!tagged) {
+      // Browser can't hand us raw P3 values: it already converted (clipped) to sRGB.
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, src);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      this.sourceGamut = "srgb";
+      return;
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.gamutFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.srcTex, 0);
+    gl.viewport(0, 0, w, h);
+    gl.useProgram(this.gamutProg);
+    gl.bindVertexArray(this.vao);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.p3Tex);
+    gl.uniform1i(gl.getUniformLocation(this.gamutProg, "u_src"), 0);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    // Free the P3 staging memory.
+    gl.bindTexture(gl.TEXTURE_2D, this.p3Tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
   }
 
   get hasSource() {
@@ -498,6 +566,9 @@ export class GradingEngine {
     gl.deleteTexture(this.srcTex);
     gl.deleteTexture(this.curveTex);
     gl.deleteTexture(this.lutTex);
+    gl.deleteTexture(this.p3Tex);
+    gl.deleteFramebuffer(this.gamutFbo);
+    gl.deleteProgram(this.gamutProg);
     for (const t of [this.blurA, this.blurB]) {
       if (t) {
         gl.deleteTexture(t.tex);
