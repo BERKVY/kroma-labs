@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "KROMA // Pro Upload",
+  "short_name": "KROMA Upload",
+  "version": "1.0.0",
+  "description": "Companion for KROMA // LABS: drop or paste your optimized export straight into Instagram Web's uploader, with a high-quality delivery checklist.",
+  "minimum_chrome_version": "110",
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.instagram.com/*"],
+      "js": ["content.js"],
+      "css": ["styles.css"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_title": "KROMA // Pro Upload — open on instagram.com"
+  }
+}

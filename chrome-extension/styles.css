@@ -1,0 +1,197 @@
+/* KROMA // Pro Upload — every selector is prefixed so Instagram's CSS is untouched. */
+.kroma-pu-root,
+.kroma-pu-root * {
+  box-sizing: border-box;
+  font-family: ui-sans-serif, -apple-system, "Segoe UI", Inter, system-ui, sans-serif;
+  letter-spacing: normal;
+  line-height: 1.35;
+}
+.kroma-pu-root {
+  position: fixed;
+  left: 20px;
+  bottom: 20px;
+  z-index: 2147483000;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  color: #e4e4e7;
+  pointer-events: none;
+}
+.kroma-pu-root > * { pointer-events: auto; }
+
+.kroma-pu-pill {
+  all: unset;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 14px 0 12px;
+  border-radius: 999px;
+  background: rgba(17, 17, 20, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 10px 30px -10px rgba(0, 0, 0, 0.6);
+  backdrop-filter: blur(16px);
+  cursor: pointer;
+  transition: transform 260ms cubic-bezier(0.34, 1.56, 0.64, 1), border-color 200ms;
+}
+.kroma-pu-pill:hover { transform: translateY(-2px); border-color: rgba(245, 158, 11, 0.5); }
+.kroma-pu-pill:focus-visible { outline: 2px solid #f59e0b; outline-offset: 2px; }
+.kroma-pu-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 99px;
+  background: #f59e0b;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.18);
+}
+.kroma-pu-brand {
+  font: 600 11px/1 ui-monospace, "JetBrains Mono", SFMono-Regular, Menlo, monospace;
+  letter-spacing: 0.14em;
+  color: #e4e4e7;
+}
+.kroma-pu-brand b { color: #f59e0b; font-weight: 600; }
+
+.kroma-pu-panel {
+  width: 320px;
+  max-height: calc(100vh - 100px);
+  overflow-y: auto;
+  padding: 14px;
+  border-radius: 16px;
+  background: rgba(17, 17, 20, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 30px 80px -24px rgba(0, 0, 0, 0.7);
+  backdrop-filter: blur(20px);
+  transform-origin: bottom left;
+  animation: kroma-pu-in 380ms cubic-bezier(0.34, 1.4, 0.64, 1);
+}
+.kroma-pu-panel[hidden] { display: none; }
+@keyframes kroma-pu-in {
+  from { opacity: 0; transform: translateY(10px) scale(0.96); }
+  to { opacity: 1; transform: none; }
+}
+.kroma-pu-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.kroma-pu-title { font-size: 14px; font-weight: 600; color: #fafafa; }
+.kroma-pu-badge {
+  font: 500 9px/1 ui-monospace, monospace;
+  letter-spacing: 0.14em;
+  padding: 4px 7px;
+  border-radius: 99px;
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  color: #f59e0b;
+}
+.kroma-pu-close {
+  all: unset;
+  margin-left: auto;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  color: #8b8b94;
+  cursor: pointer;
+  font-size: 18px;
+}
+.kroma-pu-close:hover { background: rgba(255, 255, 255, 0.06); color: #fafafa; }
+
+.kroma-pu-list { list-style: none; margin: 0 0 10px; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.kroma-pu-item { display: flex; gap: 10px; align-items: flex-start; }
+.kroma-pu-check {
+  all: unset;
+  flex: none;
+  margin-top: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background 200ms, border-color 200ms, transform 260ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.kroma-pu-check:disabled { cursor: default; }
+.kroma-pu-check.is-on { background: #f59e0b; border-color: #f59e0b; transform: scale(1.06); }
+.kroma-pu-check.is-on::after {
+  content: "";
+  width: 8px;
+  height: 4px;
+  border-left: 2px solid #0b0b0c;
+  border-bottom: 2px solid #0b0b0c;
+  transform: translateY(-1px) rotate(-45deg);
+}
+.kroma-pu-check:focus-visible { outline: 2px solid #f59e0b; outline-offset: 2px; }
+.kroma-pu-txt { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.kroma-pu-label { font-size: 13px; color: #fafafa; }
+.kroma-pu-hint { font-size: 11px; color: #8b8b94; }
+.kroma-pu-vp { font: 10px/1.4 ui-monospace, monospace; color: #a3e635; }
+.kroma-pu-vp.is-warn { color: #f59e0b; }
+
+.kroma-pu-btn {
+  all: unset;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 34px;
+  border-radius: 9px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1), opacity 200ms, background 200ms;
+}
+.kroma-pu-btn:active { transform: scale(0.97); }
+.kroma-pu-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.kroma-pu-btn:focus-visible { outline: 2px solid #f59e0b; outline-offset: 2px; }
+.kroma-pu-ghost { color: #e4e4e7; border: 1px solid rgba(255, 255, 255, 0.1); margin-bottom: 10px; font-weight: 500; }
+.kroma-pu-ghost:hover { background: rgba(255, 255, 255, 0.05); }
+.kroma-pu-primary {
+  color: #0b0b0c;
+  background: linear-gradient(180deg, #fbbf24, #f59e0b);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 10px 24px -12px rgba(245, 158, 11, 0.8);
+  margin-top: 10px;
+}
+
+.kroma-pu-drop {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  align-items: center;
+  justify-content: center;
+  padding: 18px 12px;
+  border-radius: 12px;
+  border: 1px dashed rgba(255, 255, 255, 0.18);
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 200ms, background 200ms;
+}
+.kroma-pu-drop:hover,
+.kroma-pu-drop.is-over { border-color: #f59e0b; background: rgba(245, 158, 11, 0.06); }
+.kroma-pu-drop:focus-visible { outline: 2px solid #f59e0b; outline-offset: 2px; }
+.kroma-pu-drop-title { font-size: 12px; font-weight: 600; color: #fafafa; }
+.kroma-pu-drop-hint { font: 10px/1.4 ui-monospace, monospace; color: #8b8b94; }
+.kroma-pu-drop.is-shake { animation: kroma-pu-shake 480ms cubic-bezier(0.36, 0.07, 0.19, 0.97); border-color: #dc2626; }
+@keyframes kroma-pu-shake {
+  10%, 90% { transform: translateX(-2px); }
+  20%, 80% { transform: translateX(4px); }
+  30%, 50%, 70% { transform: translateX(-7px); }
+  40%, 60% { transform: translateX(7px); }
+}
+
+.kroma-pu-file {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  font: 10.5px/1.5 ui-monospace, monospace;
+  color: #d4d4d8;
+  white-space: pre-line;
+  word-break: break-all;
+}
+.kroma-pu-file[hidden] { display: none; }
+.kroma-pu-status { margin: 8px 0 0; font-size: 11px; color: #8b8b94; min-height: 15px; }
+.kroma-pu-status.is-ok { color: #a3e635; }
+.kroma-pu-status.is-warn { color: #f59e0b; }
+.kroma-pu-status.is-error { color: #f87171; }
+
+@media (prefers-reduced-motion: reduce) {
+  .kroma-pu-panel, .kroma-pu-drop.is-shake { animation: none; }
+}

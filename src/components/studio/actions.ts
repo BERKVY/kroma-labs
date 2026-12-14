@@ -1,0 +1,484 @@
+"use client";
+
+import { store, getEngine, activeItem, type MediaItem, type ExportResult, type StudioState } from "./store";
+import { classify, decodeMedia, DecodeError } from "@/engine/decoder";
+import { parseCube, writeCube, LutParseError } from "@/engine/cubeLut";
+import {
+  defaultParams,
+  mergeParams,
+  type CurvePoint,
+  type CurveChannel,
+  type GradeParams,
+  type HslKey,
+  type ScalarKey,
+} from "@/engine/params";
+import {
+  exportPresetsJson,
+  loadCustomPresets,
+  loadFavorites,
+  parsePresetsJson,
+  saveCustomPresets,
+  saveFavorites,
+  BUILT_IN_PRESETS,
+  type Preset,
+} from "@/engine/presets";
+import { composeForPlatform, exifStamp, outputSize } from "@/engine/canvasFill";
+import { lanczosResize, optimize } from "@/engine/compressorClient";
+import { buildExif } from "@/engine/exifWriter";
+import { MB, resolvePlatform, type PlatformSpec } from "@/engine/smartCompressor";
+import { notify } from "./motion/MotionToast";
+
+const uid = () => Math.random().toString(36).slice(2, 10);
+const MAX_FILE_BYTES = 2 * 1024 * MB;
+
+// ---------------------------------------------------------------- boot --
+export function hydrate() {
+  const custom = loadCustomPresets();
+  store.set({ presets: [...BUILT_IN_PRESETS, ...custom], favorites: loadFavorites() });
+}
+
+// --------------------------------------------------------------- media --
+export function flagInvalid(message: string) {
+  store.set((s) => ({ invalidPulse: s.invalidPulse + 1 }));
+  notify.error(message);
+}
+
+export async function importFiles(list: FileList | File[]) {
+  const files = Array.from(list);
+  const cubes = files.filter((f) => /\.cube$/i.test(f.name));
+  const jsons = files.filter((f) => /\.json$/i.test(f.name));
+  const media = files.filter((f) => !cubes.includes(f) && !jsons.includes(f));
+  for (const c of cubes) await loadLutFile(c);
+  for (const j of jsons) await importPresetsFile(j);
+
+  const accepted: MediaItem[] = [];
+  for (const file of media) {
+    const kind = classify(file);
+    if (!kind) {
+      flagInvalid(`“${file.name}” isn’t an image, video, .cube or preset file`);
+      continue;
+    }
+    if (file.size > MAX_FILE_BYTES) {
+      flagInvalid(`“${file.name}” exceeds the 2 GB in-browser limit`);
+      continue;
+    }
+    accepted.push({
+      id: uid(),
+      file,
+      name: file.name,
+      kind,
+      status: "decoding",
+      width: 0,
+      height: 0,
+      bytes: file.size,
+      params: defaultParams(),
+      presetId: null,
+    });
+  }
+  if (!accepted.length) return;
+  store.set((s) => ({ items: [...s.items, ...accepted] }));
+
+  for (const item of accepted) {
+    try {
+      const d = await decodeMedia(item.file);
+      patchItem(item.id, {
+        status: "ready",
+        width: d.width,
+        height: d.height,
+        thumb: d.thumb,
+        telemetry: d.telemetry,
+        decoder: d.decoder,
+        duration: d.duration,
+        source: d.source,
+      });
+      if (!store.get().activeId) selectItem(item.id);
+    } catch (err) {
+      patchItem(item.id, {
+        status: "error",
+        error: err instanceof DecodeError ? err.message : "Decode failed",
+      });
+      flagInvalid(`${item.name}: ${err instanceof Error ? err.message : "decode failed"}`);
+    }
+  }
+}
+
+function patchItem(id: string, patch: Partial<MediaItem>) {
+  store.set((s) => ({ items: s.items.map((i) => (i.id === id ? { ...i, ...patch } : i)) }));
+}
+
+/** Persist the working params back into the active item (on switch / before export). */
+export function commitParams() {
+  const s = store.get();
+  if (!s.activeId) return;
+  patchItem(s.activeId, { params: s.params });
+}
+
+export function selectItem(id: string) {
+  const s = store.get();
+  const item = s.items.find((i) => i.id === id);
+  if (!item || item.status !== "ready") return;
+  commitParams();
+  const prev = activeItem(store.get());
+  if (prev?.source instanceof HTMLVideoElement && prev.id !== id) prev.source.pause();
+  store.set({ activeId: id, params: item.params, view: { ...s.view, zoom: 1, panX: 0, panY: 0 } });
+}
+
+export function removeItem(id: string) {
+  const s = store.get();
+  const item = s.items.find((i) => i.id === id);
+  if (item?.source instanceof HTMLVideoElement) {
+    item.source.pause();
+    URL.revokeObjectURL(item.source.src);
+  }
+  const items = s.items.filter((i) => i.id !== id);
+  const nextActive = s.activeId === id ? (items.find((i) => i.status === "ready")?.id ?? null) : s.activeId;
+  store.set({ items, activeId: nextActive, params: items.find((i) => i.id === nextActive)?.params ?? defaultParams() });
+}
+
+// -------------------------------------------------------------- params --
+export function setParam(key: ScalarKey, value: number) {
+  store.set((s) => ({ params: { ...s.params, [key]: value } }));
+}
+export function setHsl(channel: HslKey, field: "h" | "s" | "l", value: number) {
+  store.set((s) => ({
+    params: { ...s.params, hsl: { ...s.params.hsl, [channel]: { ...s.params.hsl[channel], [field]: value } } },
+  }));
+}
+export function setCurve(channel: CurveChannel, points: CurvePoint[]) {
+  store.set((s) => ({ params: { ...s.params, curves: { ...s.params.curves, [channel]: points } } }));
+}
+export function resetParams(keys?: (keyof GradeParams)[]) {
+  const d = defaultParams();
+  store.set((s) => {
+    if (!keys) return { params: { ...d, lutMix: s.params.lutMix } };
+    const p = { ...s.params } as GradeParams;
+    for (const k of keys) (p as unknown as Record<string, unknown>)[k] = d[k];
+    return { params: p };
+  });
+}
+export function applyPreset(p: Preset) {
+  store.set((s) => ({ params: mergeParams({ ...p.params, lutMix: s.params.lutMix }) }));
+  const s = store.get();
+  if (s.activeId) patchItem(s.activeId, { presetId: p.id });
+  notify.info(`Preset applied — ${p.name}`);
+}
+export function syncGradeToAll() {
+  const s = store.get();
+  store.set({ items: s.items.map((i) => ({ ...i, params: s.params })) });
+  notify.success(`Grade synced to ${s.items.length} frame${s.items.length === 1 ? "" : "s"}`);
+}
+
+// ---------------------------------------------------------------- LUTs --
+export async function loadLutFile(file: File) {
+  try {
+    const lut = parseCube(await file.text(), file.name.replace(/\.cube$/i, ""));
+    const entry = { id: uid(), name: lut.title || file.name, lut };
+    store.set((s) => ({ luts: [...s.luts, entry], activeLutId: entry.id }));
+    notify.success(`LUT loaded — ${entry.name} · ${lut.size}³`);
+  } catch (err) {
+    flagInvalid(err instanceof LutParseError ? err.message : `Could not parse ${file.name}`);
+  }
+}
+export function setActiveLut(id: string | null) {
+  store.set({ activeLutId: id });
+}
+
+// ------------------------------------------------------------- presets --
+export function saveCurrentAsPreset(name: string) {
+  const s = store.get();
+  const preset: Preset = {
+    id: `custom-${uid()}`,
+    name: name.trim().slice(0, 48) || "Untitled Grade",
+    tag: "Custom",
+    builtIn: false,
+    params: s.params,
+  };
+  const presets = [...s.presets, preset];
+  store.set({ presets });
+  saveCustomPresets(presets);
+  notify.success(`Saved “${preset.name}” to your presets`);
+}
+export function deletePreset(id: string) {
+  const presets = store.get().presets.filter((p) => p.id !== id || p.builtIn);
+  store.set({ presets });
+  saveCustomPresets(presets);
+}
+export function toggleFavorite(id: string) {
+  const favs = store.get().favorites;
+  const next = favs.includes(id) ? favs.filter((f) => f !== id) : [...favs, id];
+  store.set({ favorites: next });
+  saveFavorites(next);
+}
+export function downloadPresets() {
+  const custom = store.get().presets.filter((p) => !p.builtIn);
+  const list = custom.length ? custom : store.get().presets;
+  downloadBlob(exportPresetsJson(list), "kroma-presets.json");
+  notify.success(`Exported ${list.length} preset${list.length === 1 ? "" : "s"} as JSON`);
+}
+export async function importPresetsFile(file: File) {
+  try {
+    const imported = parsePresetsJson(await file.text());
+    const presets = [...store.get().presets, ...imported];
+    store.set({ presets });
+    saveCustomPresets(presets);
+    notify.success(`Imported ${imported.length} preset${imported.length === 1 ? "" : "s"}`);
+  } catch (err) {
+    flagInvalid(err instanceof Error ? err.message : "Invalid preset JSON");
+  }
+}
+
+// --------------------------------------------------------------- export --
+export function downloadBlob(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+export function effectiveMaxBytes(s: StudioState, p: PlatformSpec) {
+  const custom = parseFloat(s.delivery.targetMB);
+  return Number.isFinite(custom) && custom > 0.05 ? custom * MB : p.maxBytes;
+}
+
+function outName(item: MediaItem, s: StudioState, p: PlatformSpec, ext: string) {
+  const base = (s.delivery.fileName.trim() || item.name.replace(/\.[^.]+$/, "")).replace(/[^\w\-. ]+/g, "_");
+  return `${base}_KROMA_${p.short.replace(/[^\w]/g, "")}.${ext}`;
+}
+
+function setJob(patch: Partial<StudioState["job"]>) {
+  store.set((s) => ({ job: { ...s.job, ...patch } }));
+}
+
+const monoFont = () =>
+  typeof document === "undefined"
+    ? "monospace"
+    : getComputedStyle(document.body).getPropertyValue("--font-jetbrains").trim() || "ui-monospace, monospace";
+
+async function exportImage(item: MediaItem, s: StudioState, p: PlatformSpec): Promise<ExportResult> {
+  const engine = getEngine();
+  if (!engine || !item.source) throw new Error("Engine not ready");
+  const t0 = performance.now();
+  const target = outputSize(item, p);
+
+  // 1. Grade at working resolution (grain pinned to delivery pixels).
+  setJob({ label: "Rendering grade", progress: 0.1 });
+  engine.setSource(item.source, item.width, item.height);
+  const graded = engine.renderToImageData(item.width, item.height, {
+    params: item.params,
+    grainRes: [target.w, target.h],
+  });
+
+  // 2. Frame composition + Lanczos3.
+  setJob({ label: "Lanczos3 resample", progress: 0.3 });
+  const comp = await composeForPlatform(
+    graded,
+    p,
+    {
+      mode: s.delivery.fillMode,
+      matteTone: s.delivery.matteTone,
+      stamp: s.delivery.stamp ? exifStamp(item.telemetry) : undefined,
+      palette: s.palette,
+      monoFont: monoFont(),
+    },
+    lanczosResize,
+  );
+
+  // 3. Metadata policy.
+  const exif =
+    s.delivery.format === "jpeg"
+      ? buildExif({ telemetry: item.telemetry, stripGps: s.delivery.sanitize, stripSerials: s.delivery.sanitize })
+      : null;
+
+  // 4. Binary-search the quality ceiling.
+  setJob({ label: "Encoding sRGB", progress: 0.45, steps: [] });
+  const maxBytes = effectiveMaxBytes(s, p);
+  const res = await optimize(comp.image, {
+    format: s.delivery.format,
+    maxBytes,
+    sharpen: s.delivery.sharpenOutput,
+    exif,
+    onStep: (step) =>
+      store.set((st) => ({
+        job: { ...st.job, steps: [...st.job.steps, step], progress: Math.min(0.95, st.job.progress + 0.07) },
+      })),
+  });
+
+  const notes: string[] = [];
+  if (item.telemetry?.wideGamut) notes.push(`${item.telemetry.colorSpace ?? "Wide gamut"} → sRGB IEC61966-2.1`);
+  if (s.delivery.sanitize && item.telemetry?.gps) notes.push("GPS coordinates removed");
+  if (s.delivery.sanitize && item.telemetry?.serials.length) notes.push(`${item.telemetry.serials.length} serial number(s) removed`);
+  if (s.delivery.format === "webp") notes.push("WebP exported without EXIF");
+  if (res.overBudget) notes.push("Even the quality floor exceeds the target — raise the MB budget");
+
+  return {
+    id: uid(),
+    itemId: item.id,
+    kind: "image",
+    url: URL.createObjectURL(res.blob),
+    blob: res.blob,
+    fileName: outName(item, s, p, s.delivery.format === "jpeg" ? "jpg" : "webp"),
+    bytes: res.blob.size,
+    originalBytes: item.bytes,
+    width: comp.image.width,
+    height: comp.image.height,
+    format: s.delivery.format,
+    quality: res.quality,
+    ssim: res.ssim,
+    steps: res.steps,
+    encoder: res.encoder,
+    resample: comp.resample,
+    platformId: p.id,
+    maxBytes,
+    overBudget: res.overBudget,
+    gpsStripped: s.delivery.sanitize,
+    elapsedMs: performance.now() - t0,
+    mode: comp.mode,
+    notes,
+  };
+}
+
+async function exportVideoItem(item: MediaItem, s: StudioState, p: PlatformSpec): Promise<ExportResult> {
+  const engine = getEngine();
+  if (!engine) throw new Error("Engine not ready");
+  const t0 = performance.now();
+  const { exportVideo } = await import("@/engine/videoEngine");
+  // Bake the colour grade into a 33³ LUT so ffmpeg reproduces it frame-exact.
+  const prev = s.params;
+  engine.setParams(item.params);
+  const cube = writeCube(engine.bakeLut(33));
+  engine.setParams(prev);
+  const frame = p.frame && (p.id === "ig-story" || p.id === "ig-reels") ? { ...p.frame, mode: s.delivery.fillMode } : undefined;
+  const { blob, probe } = await exportVideo(item.file, {
+    lutCube: cube,
+    sanitize: s.delivery.sanitize,
+    sharpen: item.params.sharpen,
+    vignette: item.params.vignette,
+    grain: item.params.grain,
+    frame,
+    onProgress: (ratio, label) => setJob({ progress: 0.05 + ratio * 0.93, label }),
+  });
+  const notes = [
+    `${probe.width ?? "?"}×${probe.height ?? "?"} @ ${probe.fps ?? "?"}fps ${probe.codec ?? ""}`.trim(),
+    "H.264 High@4.2 · CRF 18 · yuv420p · BT.709",
+  ];
+  if (probe.hdr) notes.push("HDR source mapped to BT.709 matrix (no tone-mapping)");
+  if (s.delivery.sanitize) notes.push("Container metadata (incl. location) stripped");
+  return {
+    id: uid(),
+    itemId: item.id,
+    kind: "video",
+    url: URL.createObjectURL(blob),
+    blob,
+    fileName: outName(item, s, p, "mp4"),
+    bytes: blob.size,
+    originalBytes: item.bytes,
+    width: frame?.w ?? 0,
+    height: frame?.h ?? 1080,
+    format: "mp4",
+    quality: 18,
+    ssim: null,
+    steps: [],
+    encoder: "ffmpeg.wasm libx264",
+    resample: "Lanczos · lut3d tetrahedral",
+    platformId: p.id,
+    maxBytes: 0,
+    overBudget: false,
+    gpsStripped: s.delivery.sanitize,
+    elapsedMs: performance.now() - t0,
+    mode: frame ? frame.mode : "fit",
+    notes,
+  };
+}
+
+async function exportOne(item: MediaItem): Promise<ExportResult> {
+  const s = store.get();
+  const p = resolvePlatform(s.delivery.platformId, s.delivery.aspectLock);
+  return item.kind === "video" ? exportVideoItem(item, s, p) : exportImage(item, s, p);
+}
+
+function restoreActiveSource() {
+  const engine = getEngine();
+  const a = activeItem(store.get());
+  if (engine && a?.source) {
+    engine.setSource(a.source, a.width, a.height);
+    engine.setParams(store.get().params);
+    engine.render();
+  }
+}
+
+export async function exportActive() {
+  const s = store.get();
+  if (s.job.status === "working") return;
+  const item = activeItem(s);
+  if (!item) return flagInvalid("Import a photo or video first");
+  commitParams();
+  setJob({ status: "working", label: "Preparing", progress: 0.02, steps: [], batch: null });
+  try {
+    const fresh = activeItem(store.get())!;
+    const r = await exportOne(fresh);
+    store.set((st) => ({ lastExport: r, exports: [r, ...st.exports].slice(0, 24) }));
+    patchItem(item.id, { exportedAt: Date.now() });
+    setJob({ status: "done", label: "Exported", progress: 1 });
+    downloadBlob(r.blob, r.fileName);
+    notify.success(`${r.fileName} · ${(r.bytes / MB).toFixed(2)} MB`);
+  } catch (err) {
+    setJob({ status: "error", label: "Failed", progress: 0 });
+    flagInvalid(err instanceof Error ? err.message : "Export failed");
+  } finally {
+    restoreActiveSource();
+    setTimeout(() => {
+      if (store.get().job.status !== "working") setJob({ status: "idle" });
+    }, 2600);
+  }
+}
+
+export async function exportBatch() {
+  const s = store.get();
+  if (s.job.status === "working") return;
+  commitParams();
+  const ready = store.get().items.filter((i) => i.status === "ready");
+  if (!ready.length) return flagInvalid("Nothing to export yet");
+  setJob({ status: "working", label: "Batch", progress: 0, steps: [], batch: { done: 0, total: ready.length } });
+  let ok = 0;
+  for (const [i, item] of ready.entries()) {
+    try {
+      setJob({ label: `Encoding ${i + 1}/${ready.length}`, batch: { done: i, total: ready.length } });
+      const r = await exportOne(item);
+      store.set((st) => ({ lastExport: r, exports: [r, ...st.exports].slice(0, 24) }));
+      patchItem(item.id, { exportedAt: Date.now() });
+      downloadBlob(r.blob, r.fileName);
+      ok++;
+      await new Promise((res) => setTimeout(res, 350)); // let the browser queue downloads
+    } catch (err) {
+      notify.error(`${item.name}: ${err instanceof Error ? err.message : "failed"}`);
+    }
+  }
+  restoreActiveSource();
+  setJob({ status: "done", label: "Exported", progress: 1, batch: { done: ok, total: ready.length } });
+  if (ok) store.set((st) => ({ confettiPulse: st.confettiPulse + 1 }));
+  notify.success(`Batch complete — ${ok}/${ready.length} delivered`);
+  setTimeout(() => {
+    if (store.get().job.status !== "working") setJob({ status: "idle", batch: null });
+  }, 3200);
+}
+
+export async function copyImageToClipboard(r: ExportResult) {
+  try {
+    if (r.kind !== "image") throw new Error("Only stills can be copied");
+    // The async clipboard only guarantees image/png; we transcode losslessly.
+    const bmp = await createImageBitmap(r.blob);
+    const c = document.createElement("canvas");
+    c.width = bmp.width;
+    c.height = bmp.height;
+    c.getContext("2d")!.drawImage(bmp, 0, 0);
+    const png = await new Promise<Blob>((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error("encode"))), "image/png"));
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+    notify.success("Copied to clipboard — paste into Instagram Web");
+  } catch (err) {
+    notify.error(err instanceof Error ? `Clipboard: ${err.message}` : "Clipboard unavailable");
+  }
+}

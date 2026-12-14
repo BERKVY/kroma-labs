@@ -1,0 +1,33 @@
+# dependencies
+/node_modules
+
+# next.js / build output
+/.next/
+/out/
+/build
+*.tsbuildinfo
+next-env.d.ts
+
+# ffmpeg.wasm core (re-copied by scripts/copy-ffmpeg-core.mjs on npm install)
+/public/ffmpeg
+
+# KROMA runtime data (LAN bridge token, in-flight uploads)
+/.kroma/
+
+# local agent tooling (re-creatable with `npx skills`)
+/.claude/skills/
+/.claude/settings.local.json
+
+# env & secrets
+.env*
+*.pem
+
+# logs
+*.log
+npm-debug.log*
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
