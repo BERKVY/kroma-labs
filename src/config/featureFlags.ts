@@ -9,7 +9,7 @@
  *
  * Every release should add 2–3 new WIP tools here (see CLAUDE.md).
  */
-export type LabId = "magicPolish" | "halation" | "skinBrush" | "denoise" | "horizon";
+export type LabId = "magicPolish" | "halation" | "skinBrush" | "denoise" | "horizon" | "castFix" | "neonTame" | "gainMap";
 export type LabStage = "core" | "beta" | "wip";
 
 export interface LabFeature {
@@ -68,6 +68,33 @@ export const LAB_FEATURES: LabFeature[] = [
     summary: "Detects and levels tilted horizons; rule-of-thirds / golden-ratio overlays.",
     pain: "“Crooked horizons, and landscape shots get cropped badly.”",
     since: "1.2.0",
+  },
+  {
+    id: "gainMap",
+    name: "iPhone HDR Gain Map Preserver",
+    stage: "beta",
+    defaultEnabled: true,
+    summary: "Keeps the photo's HDR gain map in graded JPEGs (single photos, not carousels), so highlights still glow on HDR screens.",
+    pain: "“My photo looks bright in the gallery and flat the moment I edit and export it.”",
+    since: "1.3.0",
+  },
+  {
+    id: "castFix",
+    name: "Indoor Cast Fix",
+    stage: "wip",
+    defaultEnabled: false,
+    summary: "Measures the light in the photo and neutralises yellow, orange or green indoor casts.",
+    pain: "“Every photo I take indoors comes out yellow.”",
+    since: "1.3.0",
+  },
+  {
+    id: "neonTame",
+    name: "Neon & Stage Light Tamer",
+    stage: "wip",
+    defaultEnabled: false,
+    summary: "Softens clipped blue, purple and red LED light without greying skin or the rest of the frame.",
+    pain: "“Concert lights turn faces into a solid purple blob.”",
+    since: "1.3.0",
   },
 ];
 

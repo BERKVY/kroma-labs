@@ -7,8 +7,10 @@
 //
 //   node server.mjs           → dev (HMR)
 //   node server.mjs --prod    → production (run `npm run build` first)
+import fs from "node:fs";
 import { createServer } from "node:http";
 import os from "node:os";
+import path from "node:path";
 import next from "next";
 
 const prod = process.argv.includes("--prod");
@@ -17,6 +19,11 @@ const host = process.env.HOST || "0.0.0.0";
 process.env.KROMA_PORT = String(port);
 process.env.KROMA_SERVER = "1";
 if (prod) process.env.NODE_ENV = "production";
+
+if (prod && !fs.existsSync(path.join(process.env.KROMA_DIST_DIR || ".next", "server", "app", "api"))) {
+  console.error("\n  ✖ No server build found (the last build was static, or there is none). Run `npm run build` first.\n");
+  process.exit(1);
+}
 
 const app = next({ dev: !prod, hostname: "localhost", port });
 const handle = app.getRequestHandler();

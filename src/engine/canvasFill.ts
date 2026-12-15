@@ -23,7 +23,13 @@ export interface Composition {
   image: ImageData;
   resample: string;
   mode: FillMode | "fit";
+  /** Where the photo landed: `rect` in output pixels, `crop` = the part used, normalised to the graded frame. */
+  foreground: { rect: { x: number; y: number; w: number; h: number }; crop: { x: number; y: number; w: number; h: number } };
 }
+
+const WHOLE = { x: 0, y: 0, w: 1, h: 1 };
+/** Normalised centre crop. */
+const centred = (w: number, h: number) => ({ x: (1 - w) / 2, y: (1 - h) / 2, w, h });
 
 function toCanvas(img: ImageData): HTMLCanvasElement {
   const c = document.createElement("canvas");
@@ -62,15 +68,17 @@ export async function composeForPlatform(
     const a = graded.width / graded.height;
     const target = W / H;
     let src = graded;
+    let used = WHOLE;
     if (Math.abs(a - target) / target > 0.005) {
       let cw = graded.width;
       let ch = graded.height;
       if (a > target) cw = ch * target;
       else ch = cw / target;
       src = crop(graded, (graded.width - cw) / 2, (graded.height - ch) / 2, cw, ch);
+      used = centred(cw / graded.width, ch / graded.height);
     }
     const r = await resize(src, W, H);
-    return { image: r.image, resample: r.method, mode: "fit" };
+    return { image: r.image, resample: r.method, mode: "fit", foreground: { rect: { x: 0, y: 0, w: W, h: H }, crop: used } };
   }
 
   const srcAspect = graded.width / graded.height;
@@ -84,7 +92,12 @@ export async function composeForPlatform(
     else ch = cw / dstAspect;
     const region = crop(graded, (graded.width - cw) / 2, (graded.height - ch) / 2, cw, ch);
     const r = await resize(region, W, H);
-    return { image: r.image, resample: r.method, mode: "crop" };
+    return {
+      image: r.image,
+      resample: r.method,
+      mode: "crop",
+      foreground: { rect: { x: 0, y: 0, w: W, h: H }, crop: centred(cw / graded.width, ch / graded.height) },
+    };
   }
 
   const out = document.createElement("canvas");
@@ -132,7 +145,7 @@ export async function composeForPlatform(
     ctx.fillRect(x, y, fw, fh);
     ctx.restore();
     ctx.putImageData(fitted, x, y);
-    return { image: ctx.getImageData(0, 0, W, H), resample: "Lanczos3 · ambient fill", mode: "ambient" };
+    return { image: ctx.getImageData(0, 0, W, H), resample: "Lanczos3 · ambient fill", mode: "ambient", foreground: { rect: { x, y, w: fw, h: fh }, crop: WHOLE } };
   }
 
   // Gallery matte.
@@ -166,7 +179,7 @@ export async function composeForPlatform(
     ctx.textAlign = "right";
     ctx.fillText("KROMA // LABS", x + fw, y + fh + 34);
   }
-  return { image: ctx.getImageData(0, 0, W, H), resample: "Lanczos3 · gallery matte", mode: "matte" };
+  return { image: ctx.getImageData(0, 0, W, H), resample: "Lanczos3 · gallery matte", mode: "matte", foreground: { rect: { x, y, w: fw, h: fh }, crop: WHOLE } };
 }
 
 /** Dominant palette by 4-bit-per-channel bucketing, de-duplicated in RGB distance. */

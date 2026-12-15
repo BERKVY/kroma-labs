@@ -22,7 +22,9 @@ import { DeviceHub } from "./DeviceHub";
 import { LabsDrawer } from "./LabsPanel";
 import { ChangelogModal } from "./ChangelogModal";
 import { CarouselDialog } from "./CarouselDialog";
+import { SendToPhone } from "./SendToPhone";
 import { connectBridge } from "./bridgeClient";
+import { ensureIsolation } from "./isolation";
 import { checkResumable, filesFromClipboard, filesFromDataTransfer } from "./folderWatch";
 import { restoreWorkspace, startAutoSave } from "./persistence";
 
@@ -54,6 +56,7 @@ export function Studio({ changelog }: { changelog: string }) {
     const stopSave = startAutoSave();
     if (!booted) {
       booted = true; // StrictMode runs effects twice in dev — restore exactly once
+      ensureIsolation(); // static build only; may reload once, so before anything slow
       restoreWorkspace();
       checkResumable();
     }
@@ -192,6 +195,7 @@ export function Studio({ changelog }: { changelog: string }) {
       <DeviceHub />
       <LabsDrawer />
       <CarouselDialog />
+      <SendToPhone />
       <ChangelogModal markdown={changelog} />
       <Confetti pulse={confetti} />
 

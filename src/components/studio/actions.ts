@@ -22,13 +22,15 @@ import {
   BUILT_IN_PRESETS,
   type Preset,
 } from "@/engine/presets";
-import { composeForPlatform, exifStamp, outputSize } from "@/engine/canvasFill";
+import { composeForPlatform, exifStamp, outputSize, type Composition } from "@/engine/canvasFill";
 import { lanczosResize, optimize } from "@/engine/compressorClient";
 import { buildExif } from "@/engine/exifWriter";
-import { MB, resolvePlatform, type PlatformSpec } from "@/engine/smartCompressor";
+import { composeGainMap, embedGainMap, encodeGainMap, extractGainMap, gainMapBytes, hasGainMap } from "@/engine/gainMap";
+import { probeMp4 } from "@/engine/mp4Probe";
+import { MB, outputSharpen, resolvePlatform, type PlatformSpec } from "@/engine/smartCompressor";
 import { resolvePhotoPlatform, resolveVideoPlan } from "@/engine/deliveryProfiles";
 import { notify } from "./motion/MotionToast";
-import { brushMaskFor, gateParams, loadLabs } from "./labs";
+import { brushMaskFor, gateParams, labEnabled, loadLabs } from "./labs";
 
 const uid = () => Math.random().toString(36).slice(2, 10);
 const MAX_FILE_BYTES = 2 * 1024 * MB;
@@ -98,6 +100,7 @@ export async function decodeItems(accepted: MediaItem[]) {
         decoder: d.decoder,
         duration: d.duration,
         source: d.source,
+        ...(await containerFacts(item)),
       });
       if (!store.get().activeId) selectItem(item.id);
     } catch (err) {
@@ -107,6 +110,16 @@ export async function decodeItems(accepted: MediaItem[]) {
       });
       flagInvalid(`${item.name}: ${err instanceof Error ? err.message : "decode failed"}`);
     }
+  }
+}
+
+/** HDR facts the decoders don't expose: video transfer / bit depth, photo gain map. */
+async function containerFacts(item: MediaItem): Promise<Partial<MediaItem>> {
+  try {
+    if (item.kind === "video") return { video: (await probeMp4(item.file)) ?? undefined };
+    return { hasGainMap: await hasGainMap(item.file) };
+  } catch {
+    return {}; // informational only, never blocks an import
   }
 }
 
@@ -294,10 +307,14 @@ export function deliveryPlatform(s: StudioState, item?: Pick<MediaItem, "width" 
   return resolvePhotoPlatform(base, s.delivery, item ? { w: item.width, h: item.height } : undefined);
 }
 
-export function videoPlanFor(s: StudioState, durationSec?: number) {
-  const base = resolvePlatform(s.delivery.platformId, s.delivery.aspectLock);
-  const mb = parseFloat(s.delivery.targetMB);
-  return resolveVideoPlan(base, s.delivery, Number.isFinite(mb) && mb > 0.05 ? mb : null, durationSec);
+const targetMB = (d: StudioState["delivery"]) => {
+  const mb = parseFloat(d.targetMB);
+  return Number.isFinite(mb) && mb > 0.05 ? mb : null;
+};
+
+/** What a video export will really be: the wizard shows it and the export runs it. */
+export function videoPlanFor(d: StudioState["delivery"], item: Pick<MediaItem, "duration" | "video"> | null, mt: boolean) {
+  return resolveVideoPlan(resolvePlatform(d.platformId, d.aspectLock), d, targetMB(d), item?.duration, item?.video, mt);
 }
 
 /**
@@ -333,7 +350,8 @@ export function effectiveMaxBytes(s: StudioState, p: PlatformSpec) {
 
 function outName(item: MediaItem, s: StudioState, p: PlatformSpec, ext: string) {
   const base = (s.delivery.fileName.trim() || item.name.replace(/\.[^.]+$/, "")).replace(/[^\w\-. ]+/g, "_");
-  return `${base}_KROMA_${p.short.replace(/[^\w]/g, "")}.${ext}`;
+  const surface = ext === "mp4" && !p.supportsVideo ? "IG" : p.short; // a 9:16 clip isn't "4:5"
+  return `${base}_KROMA_${surface.replace(/[^\w]/g, "")}.${ext}`;
 }
 
 function setJob(patch: Partial<StudioState["job"]>) {
@@ -345,10 +363,10 @@ const monoFont = () =>
     ? "monospace"
     : getComputedStyle(document.body).getPropertyValue("--font-jetbrains").trim() || "ui-monospace, monospace";
 
-async function exportImage(item: MediaItem, s: StudioState, p: PlatformSpec): Promise<ExportResult> {
+/** Full-resolution grade, then frame composition at the delivery size. */
+async function renderPhoto(item: MediaItem, s: StudioState, p: PlatformSpec) {
   const engine = getEngine();
   if (!engine || !item.source) throw new Error("Engine not ready");
-  const t0 = performance.now();
   const target = outputSize(item, p);
 
   // 1. Grade at working resolution (grain pinned to delivery pixels).
@@ -362,7 +380,7 @@ async function exportImage(item: MediaItem, s: StudioState, p: PlatformSpec): Pr
 
   // 2. Frame composition + Lanczos3.
   setJob({ label: "Lanczos3 resample", progress: 0.3 });
-  const comp = await composeForPlatform(
+  return composeForPlatform(
     graded,
     p,
     {
@@ -374,6 +392,11 @@ async function exportImage(item: MediaItem, s: StudioState, p: PlatformSpec): Pr
     },
     lanczosResize,
   );
+}
+
+async function exportImage(item: MediaItem, s: StudioState, p: PlatformSpec): Promise<ExportResult> {
+  const t0 = performance.now();
+  const comp = await renderPhoto(item, s, p);
 
   // 2b. [BETA] X lossless PNG path.
   if (p.id === "x" && s.delivery.pngBypass) {
@@ -414,13 +437,18 @@ async function exportImage(item: MediaItem, s: StudioState, p: PlatformSpec): Pr
       ? buildExif({ telemetry: item.telemetry, stripGps: s.delivery.sanitize, stripSerials: s.delivery.sanitize })
       : null;
 
+  // 3b. [BETA] The original's HDR gain map, moved through the same crop / fill / rotation.
+  const gainMap =
+    s.delivery.format === "jpeg" && item.hasGainMap && labEnabled(s, "gainMap") ? await framedGainMap(item, s, comp) : null;
+
   // 4. Binary-search the quality ceiling.
   setJob({ label: "Encoding sRGB", progress: 0.45, steps: [] });
   const maxBytes = effectiveMaxBytes(s, p);
   const res = await optimize(comp.image, {
     format: s.delivery.format,
-    maxBytes,
+    maxBytes: maxBytes - (gainMap ? gainMapBytes(gainMap) : 0),
     sharpen: s.delivery.sharpenOutput,
+    dither: s.delivery.dither,
     exif,
     onStep: (step) =>
       store.set((st) => ({
@@ -428,7 +456,11 @@ async function exportImage(item: MediaItem, s: StudioState, p: PlatformSpec): Pr
       })),
   });
 
+  const blob = gainMap ? new Blob([embedGainMap(await res.blob.arrayBuffer(), gainMap)], { type: "image/jpeg" }) : res.blob;
+
   const notes: string[] = [];
+  if (gainMap) notes.push("[BETA] HDR gain map kept: highlights glow on HDR screens");
+  else if (item.hasGainMap && labEnabled(s, "gainMap")) notes.push("HDR gain map not carried over (JPEG only, or nothing left to boost)");
   if (item.telemetry?.wideGamut) notes.push(`${item.telemetry.colorSpace ?? "Wide gamut"} → sRGB IEC61966-2.1`);
   if (s.delivery.sanitize && item.telemetry?.gps) notes.push("GPS coordinates removed");
   if (s.delivery.sanitize && item.telemetry?.serials.length) notes.push(`${item.telemetry.serials.length} serial number(s) removed`);
@@ -439,10 +471,10 @@ async function exportImage(item: MediaItem, s: StudioState, p: PlatformSpec): Pr
     id: uid(),
     itemId: item.id,
     kind: "image",
-    url: URL.createObjectURL(res.blob),
-    blob: res.blob,
+    url: URL.createObjectURL(blob),
+    blob,
     fileName: outName(item, s, p, s.delivery.format === "jpeg" ? "jpg" : "webp"),
-    bytes: res.blob.size,
+    bytes: blob.size,
     originalBytes: item.bytes,
     width: comp.image.width,
     height: comp.image.height,
@@ -459,23 +491,36 @@ async function exportImage(item: MediaItem, s: StudioState, p: PlatformSpec): Pr
     elapsedMs: performance.now() - t0,
     mode: comp.mode,
     notes,
+    hdr: gainMap ? "gainmap" : undefined,
   };
+}
+
+/** Null when the file has no usable map; a gain-map problem never fails the photo export. */
+async function framedGainMap(item: MediaItem, s: StudioState, comp: Composition) {
+  try {
+    const gm = await extractGainMap(item.file);
+    const map = gm && composeGainMap(gm, comp, { straighten: gateParams(item.params, s).straighten });
+    return map ? await encodeGainMap(map) : null;
+  } catch (err) {
+    console.warn("[KROMA] gain map skipped:", err);
+    return null;
+  }
 }
 
 async function exportVideoItem(item: MediaItem, s: StudioState, p: PlatformSpec): Promise<ExportResult> {
   const engine = getEngine();
   if (!engine) throw new Error("Engine not ready");
   const t0 = performance.now();
-  const { exportVideo } = await import("@/engine/videoEngine");
+  const { exportVideo, mtAvailable } = await import("@/engine/videoEngine");
   // Bake the colour grade into a 33³ LUT so ffmpeg reproduces it frame-exact.
   const prev = s.params;
   engine.setParams(gateParams(item.params, s));
   const cube = writeCube(engine.bakeLut(33));
   engine.setParams(prev);
-  const plan = videoPlanFor(s, item.duration);
+  if (item.source instanceof HTMLVideoElement) item.source.pause(); // the preview competes with the encoder for CPU
+  const plan = videoPlanFor(s.delivery, item, mtAvailable());
   const frame = plan.frame ? { ...plan.frame, mode: s.delivery.fillMode } : undefined;
-  const mb = parseFloat(s.delivery.targetMB);
-  const { blob, probe, summary } = await exportVideo(item.file, {
+  const out = await exportVideo(item.file, {
     lutCube: cube,
     sanitize: s.delivery.sanitize,
     sharpen: item.params.sharpen,
@@ -487,39 +532,84 @@ async function exportVideoItem(item: MediaItem, s: StudioState, p: PlatformSpec)
     codec: plan.codec,
     crf: plan.crf,
     maxrateMbps: plan.maxrateMbps,
-    targetMB: Number.isFinite(mb) && mb > 0.05 ? mb : null,
+    targetMB: targetMB(s.delivery),
+    hdr: plan.hdr,
+    cfr60: plan.cfr60,
+    outputSharpen: plan.outputSharpen,
+    dither: plan.dither,
     onProgress: (ratio, label) => setJob({ progress: 0.05 + ratio * 0.93, label }),
   });
+  const { probe } = out;
   const notes = [
     `Source ${probe.width ?? "?"}×${probe.height ?? "?"} @ ${probe.fps ?? "?"}fps ${probe.codec ?? ""}`.trim(),
-    summary,
+    out.summary,
+    ...plan.notes,
   ];
-  if (probe.hdr) notes.push("HDR source mapped to BT.709 matrix (no tone-mapping)");
   if (s.delivery.sanitize) notes.push("Container metadata (incl. location) stripped");
   return {
-    id: uid(),
-    itemId: item.id,
-    kind: "video",
-    url: URL.createObjectURL(blob),
-    blob,
-    fileName: outName(item, s, p, "mp4"),
-    bytes: blob.size,
-    originalBytes: item.bytes,
-    width: frame?.w ?? 0,
-    height: frame?.h ?? plan.shortEdge ?? 0,
-    format: "mp4",
+    ...videoResult(item, out.blob, outName(item, s, p, "mp4"), t0),
+    width: out.width,
+    height: out.height,
     quality: plan.crf,
-    ssim: null,
-    steps: [],
     encoder: plan.codec === "hevc" ? "ffmpeg.wasm libx265" : "ffmpeg.wasm libx264",
     resample: "Lanczos · lut3d tetrahedral",
     platformId: p.id,
-    maxBytes: 0,
-    overBudget: false,
     gpsStripped: s.delivery.sanitize,
-    elapsedMs: performance.now() - t0,
     mode: frame ? frame.mode : "fit",
     notes,
+    hdr: out.hdr,
+  };
+}
+
+/** The fields every MP4 result shares. */
+function videoResult(item: MediaItem, blob: Blob, fileName: string, t0: number) {
+  return {
+    id: uid(),
+    itemId: item.id,
+    kind: "video" as const,
+    url: URL.createObjectURL(blob),
+    blob,
+    fileName,
+    bytes: blob.size,
+    originalBytes: item.bytes,
+    format: "mp4" as const,
+    ssim: null,
+    steps: [],
+    maxBytes: 0,
+    overBudget: false,
+    elapsedMs: performance.now() - t0,
+  };
+}
+
+/** Photo → 6 s, 1080×1920, 60 fps MP4 for stories that will carry music. */
+async function exportStoryItem(item: MediaItem, s: StudioState): Promise<ExportResult> {
+  const t0 = performance.now();
+  const p = resolvePlatform("ig-story", true); // always the exact 1080×1920 frame
+  const comp = await renderPhoto(item, s, p);
+  const img = s.delivery.sharpenOutput ? outputSharpen(comp.image) : comp.image;
+  const c = document.createElement("canvas");
+  c.width = img.width;
+  c.height = img.height;
+  c.getContext("2d")!.putImageData(img, 0, 0);
+  const still = await new Promise<Blob>((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error("PNG encode failed"))), "image/png"));
+  const { renderStoryVideo } = await import("@/engine/storyVideo");
+  const out = await renderStoryVideo(still, {
+    motion: s.delivery.storyMotion,
+    dither: s.delivery.dither,
+    onProgress: (ratio, label) => setJob({ progress: 0.2 + ratio * 0.78, label }),
+  });
+  return {
+    ...videoResult(item, out.blob, outName(item, s, p, "mp4").replace(/_Story\.mp4$/, "_MusicStory.mp4"), t0),
+    width: img.width,
+    height: img.height,
+    quality: 16,
+    encoder: "ffmpeg.wasm libx264",
+    resample: comp.resample,
+    platformId: p.id,
+    gpsStripped: true,
+    mode: comp.mode,
+    notes: [out.summary, "Add the music in Instagram after picking this video"],
+    story: true,
   };
 }
 
@@ -541,7 +631,15 @@ function restoreActiveSource() {
   }
 }
 
-export async function exportActive() {
+export const exportActive = () => runExport(exportOne);
+
+/** "Export as Story Video": the active photo as a music-ready 60 fps MP4. */
+export async function exportStoryVideo() {
+  if (activeItem(store.get())?.kind === "video") return flagInvalid("Story Video is for photos: export this clip normally");
+  return runExport((item) => exportStoryItem(item, store.get()));
+}
+
+async function runExport(work: (item: MediaItem) => Promise<ExportResult>) {
   const s = store.get();
   if (s.job.status === "working") return;
   const item = activeItem(s);
@@ -550,7 +648,7 @@ export async function exportActive() {
   setJob({ status: "working", label: "Preparing", progress: 0.02, steps: [], batch: null });
   try {
     const fresh = activeItem(store.get())!;
-    const r = await exportOne(fresh);
+    const r = await work(fresh);
     store.set((st) => ({ lastExport: r, exports: [r, ...st.exports].slice(0, 24) }));
     patchItem(item.id, { exportedAt: Date.now() });
     setJob({ status: "done", label: "Exported", progress: 1 });

@@ -2,12 +2,12 @@
 
 /**
  * HandBrake-style export & compression advisor.
- * Family → philosophy (Sweet Spot vs Max Ceiling) → live spec + advisories,
+ * Family → philosophy (Sweet Spot, Max Ceiling, HDR) → live spec + advisories,
  * with a manual override drawer (resolution, fps, codec, CRF, exact MB).
  */
 import { AnimatePresence, motion } from "framer-motion";
-import { Check, ChevronDown, Gauge, RotateCcw, SlidersHorizontal } from "lucide-react";
-import { useState } from "react";
+import { Check, ChevronDown, Gauge, RotateCcw, SlidersHorizontal, Sun } from "lucide-react";
+import { useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
@@ -17,31 +17,46 @@ import {
   DEFAULT_OVERRIDE,
   FAMILY_LABEL,
   IG_4K_WARNING,
+  estimateSeconds,
   PHILOSOPHY_LABEL,
   familyOf,
   igFourKRisk,
   profileFor,
+  profilesOf,
   type DeliveryFamily,
   type DeliveryOverride,
+  type DeliveryProfile,
   type FpsOverride,
-  type Philosophy,
   type ResOverride,
   type VideoCodec,
+  type VideoPlan,
 } from "@/engine/deliveryProfiles";
+import { mtAvailable } from "@/engine/ffmpegCore";
 import { MB } from "@/engine/smartCompressor";
 import { cn } from "@/lib/utils";
 import { deliveryPlatform, videoPlanFor } from "./actions";
-import { activeItem, store, useStudio, type StudioState } from "./store";
+import { activeItem, store, useStudio, type MediaItem, type StudioState } from "./store";
 import { SPRING } from "./motion/spring";
 
 const setDelivery = (patch: Partial<StudioState["delivery"]>) => store.set((s) => ({ delivery: { ...s.delivery, ...patch } }));
 const setOverride = (patch: Partial<DeliveryOverride>) =>
   store.set((s) => ({ delivery: { ...s.delivery, override: { ...s.delivery.override, ...patch } } }));
 
+/** The 2K / 1080p choice belongs to the IG HDR profile: don't carry it into another one. */
+const withoutHdrRes = (d: StudioState["delivery"]): DeliveryOverride =>
+  d.philosophy === "hdr" && familyOf(d.platformId) === "instagram" ? { ...d.override, res: "auto" } : d.override;
+
 function pickFamily(f: DeliveryFamily) {
   const cur = store.get().delivery.platformId;
   if (familyOf(cur) === f) return;
-  setDelivery({ platformId: f === "tiktok" ? "tiktok" : f === "x" ? "x" : "ig-story" });
+  setDelivery({ override: withoutHdrRes(store.get().delivery), platformId: f === "tiktok" ? "tiktok" : f === "x" ? "x" : "ig-story" });
+}
+
+/** Server render and first paint assume the single-threaded core; corrected right after mount. */
+export function useMtCore() {
+  const [mt, setMt] = useState(false);
+  useEffect(() => setMt(mtAvailable()), []);
+  return mt;
 }
 
 export function ExportAdvisor() {
@@ -51,7 +66,9 @@ export function ExportAdvisor() {
   const family = familyOf(d.platformId);
   const profile = profileFor(family, d.philosophy);
   const photo = deliveryPlatform(store.get(), item);
-  const plan = videoPlanFor(store.get(), item?.duration);
+  const plan = videoPlanFor(d, item, useMtCore());
+  const isPhoto = item?.kind === "image";
+  const hdrSource = !!item?.video && item.video.transfer !== "sdr";
   const risk = igFourKRisk(d.platformId, d) && !d.igKeep4k;
   const [manual, setManual] = useState(false);
   const overridden = JSON.stringify(d.override) !== JSON.stringify(DEFAULT_OVERRIDE);
@@ -91,25 +108,29 @@ export function ExportAdvisor() {
 
       {/* Philosophy cards */}
       <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Export philosophy">
-        {(["sweet", "max"] as Philosophy[]).map((ph) => {
-          const p = profileFor(family, ph);
-          const on = d.philosophy === ph;
+        {profilesOf(family).map((p) => {
+          const ph = p.philosophy;
+          const on = profile.philosophy === ph;
           return (
             <button
               key={ph}
               type="button"
               role="radio"
               aria-checked={on}
-              onClick={() => setDelivery({ philosophy: ph, igKeep4k: false })}
+              onClick={() => !on && setDelivery({ philosophy: ph, igKeep4k: false, override: withoutHdrRes(d), ...(ph === "hdr" && { hdr: "preserve" as const }) })}
               className={cn(
-                "relative flex min-h-[74px] flex-col items-start gap-1 rounded-lg border p-2.5 text-left transition-colors",
+                "relative flex flex-col items-start gap-1 rounded-lg border p-2.5 text-left transition-colors",
+                ph === "hdr" ? "col-span-2" : "min-h-[74px]",
                 on ? "border-accent-gold/70 bg-accent-gold/10" : "border-border hover:border-foreground/30",
               )}
             >
               <span className={cn("pr-4 font-mono text-[8.5px] leading-tight tracking-[0.12em]", on ? "text-accent-gold" : "text-muted-foreground")}>
                 [{PHILOSOPHY_LABEL[ph]}]
               </span>
-              <span className="text-[12px] leading-snug font-medium">{p.name}</span>
+              <span className="flex flex-wrap items-center gap-1.5 text-[12px] leading-snug font-medium">
+                {p.name}
+                {ph === "hdr" && <HdrTag>HDR · HLG</HdrTag>}
+              </span>
               {ph === "sweet" && (
                 <span className="font-mono text-[8.5px] tracking-wider text-muted-foreground">DEFAULT</span>
               )}
@@ -123,18 +144,38 @@ export function ExportAdvisor() {
         })}
       </div>
 
+      <AnimatePresence initial={false}>
+        {(profile.philosophy === "hdr" || hdrSource) && (
+          <motion.div
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: "auto" }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={SPRING}
+            className="overflow-hidden"
+          >
+            <HdrPanel profile={profile} plan={plan} item={item} />
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* Live spec */}
       <div className="grid gap-1 rounded-lg bg-muted/40 px-2.5 py-2 font-mono text-[10px] leading-relaxed tabular-nums" aria-label="Resolved export spec">
         <span className="flex justify-between gap-2">
           <span className="text-muted-foreground">PHOTO</span>
           <span className="text-right">
-            {photoSpec} · ≤{(photo.maxBytes / MB).toFixed(1)} MB · {profile.colour.split(" · ")[0]}
+            {photoSpec} · ≤{(photo.maxBytes / MB).toFixed(1)} MB · {profile.philosophy === "hdr" ? "sRGB" : profile.colour.split(" · ")[0]}
           </span>
         </span>
         <span className="flex justify-between gap-2">
           <span className="shrink-0 text-muted-foreground">VIDEO</span>
           <span className="text-right">{plan.summary}</span>
         </span>
+        {!isPhoto && !!item?.duration && (
+          <span className="flex justify-between gap-2">
+            <span className="shrink-0 text-muted-foreground">ENCODE</span>
+            <span className="text-right">{about(estimateSeconds(plan, item.duration))} in this browser</span>
+          </span>
+        )}
       </div>
       <p className="text-[11px] leading-relaxed text-muted-foreground">{profile.why}</p>
       {profile.caveat && <p className="-mt-1.5 text-[11px] leading-relaxed text-amber-600 dark:text-amber-400/90">{profile.caveat}</p>}
@@ -268,7 +309,7 @@ export function ExportAdvisor() {
                       ["30", "30"],
                     ] as const
                   ).map(([v, l]) => (
-                    <ToggleGroupItem key={v} value={v} className="h-6 px-1.5 text-[10px]">
+                    <ToggleGroupItem key={v} value={v} disabled={plan.output === "hlg"} className="h-6 px-1.5 text-[10px]">
                       {l}
                     </ToggleGroupItem>
                   ))}
@@ -279,18 +320,19 @@ export function ExportAdvisor() {
                   type="single"
                   size="sm"
                   variant="outline"
-                  value={d.override.codec}
+                  value={plan.codec}
+                  disabled={plan.output === "hlg"}
                   onValueChange={(v) => v && setOverride({ codec: v as VideoCodec })}
                   aria-label="Video codec"
                 >
                   <ToggleGroupItem value="h264" className="h-6 px-1.5 text-[10px]">H.264 High</ToggleGroupItem>
                   <ToggleGroupItem
                     value="hevc"
-                    disabled
-                    title="HEVC needs the multi-threaded ffmpeg.wasm core (libx265 stalls single-threaded) — coming in a later release"
+                    disabled={!plan.mt}
+                    title={plan.mt ? "Smaller files, slower encode" : "HEVC needs the multi-threaded encoder, which this page or browser doesn't allow"}
                     className="h-6 px-1.5 text-[10px]"
                   >
-                    HEVC · soon
+                    {plan.output === "hlg" ? "HEVC Main10" : "HEVC"}
                   </ToggleGroupItem>
                 </ToggleGroup>
               </OverrideRow>
@@ -339,6 +381,116 @@ export function ExportAdvisor() {
         )}
       </AnimatePresence>
     </section>
+  );
+}
+
+/** Encode time is a rough guess; say so by rounding hard. */
+function about(sec: number) {
+  if (sec < 50) return `≈ ${Math.max(5, Math.round(sec / 5) * 5)} s`;
+  const min = sec / 60;
+  if (min < 10) return `≈ ${Math.max(1, Math.round(min))} min`;
+  if (min < 90) return `≈ ${Math.round(min / 5) * 5} min`;
+  return `≈ ${(min / 60).toFixed(1)} h`;
+}
+
+function HdrTag({ children, muted }: { children: React.ReactNode; muted?: boolean }) {
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center gap-1 rounded-[5px] border px-1.5 py-px font-mono text-[8.5px] leading-4 tracking-wider",
+        muted ? "border-border text-muted-foreground" : "border-accent-gold/50 bg-accent-gold/10 text-accent-gold",
+      )}
+    >
+      {!muted && <Sun className="size-2.5" />}
+      {children}
+    </span>
+  );
+}
+
+const segment = "h-8 flex-1 text-[11px] data-[state=on]:border-accent-gold/70 data-[state=on]:bg-accent-gold/10";
+
+/** Source facts, the preserve / tone-map choice and what it will do to this clip. */
+function HdrPanel({ profile, plan, item }: { profile: DeliveryProfile; plan: VideoPlan; item: MediaItem | null }) {
+  const d = useStudio((s) => s.delivery);
+  const v = item?.video;
+  const hdrSource = !!v && v.transfer !== "sdr";
+  const isHdrProfile = profile.philosophy === "hdr";
+  const canPreserve = profilesOf(profile.family).some((p) => p.philosophy === "hdr");
+  // Other profiles always tone-map, so the switch shows what really happens.
+  const value = isHdrProfile && d.hdr === "preserve" ? "preserve" : "sdr";
+
+  return (
+    <div className="flex flex-col gap-2 rounded-lg border border-border p-2.5" role="group" aria-label="HDR options">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="mr-auto font-mono text-[9px] tracking-[0.14em] text-muted-foreground">SOURCE</span>
+        {v ? (
+          <>
+            <HdrTag muted={!hdrSource}>
+              {v.transfer === "sdr" ? "SDR" : v.transfer.toUpperCase()} · {v.bitDepth}-BIT
+            </HdrTag>
+            {v.dolbyVision && <HdrTag muted>DOLBY VISION</HdrTag>}
+          </>
+        ) : (
+          <span className="text-[11px] text-muted-foreground">{item?.kind === "image" ? "Photo" : item ? "Not recognised" : "No clip selected"}</span>
+        )}
+      </div>
+
+      {item?.kind === "image" ? (
+        <p className="text-[11px] leading-snug text-muted-foreground">
+          This profile changes video only. Photos stay sRGB JPEG; their HDR travels in the gain map.
+        </p>
+      ) : (
+        <>
+          {(hdrSource || !v) && (
+            <ToggleGroup
+              type="single"
+              size="sm"
+              variant="outline"
+              value={value}
+              onValueChange={(x) => {
+                if (x === "preserve") setDelivery({ hdr: "preserve", philosophy: "hdr" });
+                else if (x === "sdr") setDelivery({ hdr: "sdr" });
+              }}
+              aria-label="HDR handling"
+              className="w-full"
+            >
+              <ToggleGroupItem value="preserve" disabled={!canPreserve} title={canPreserve ? undefined : "X has no HDR profile here"} className={segment}>
+                Preserve HDR
+              </ToggleGroupItem>
+              <ToggleGroupItem value="sdr" className={segment}>
+                Tone-map to SDR
+              </ToggleGroupItem>
+            </ToggleGroup>
+          )}
+          {profile.id === "ig-hdr" && (
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-muted-foreground">Resolution</span>
+              <ToggleGroup
+                type="single"
+                size="sm"
+                variant="outline"
+                value={d.override.res === "auto" ? "1440" : d.override.res}
+                onValueChange={(x) => x && setOverride({ res: x as ResOverride })}
+                aria-label="HDR resolution"
+              >
+                <ToggleGroupItem value="1440" className="h-7 px-3 text-[11px]">2K · 1440</ToggleGroupItem>
+                <ToggleGroupItem value="1080" className="h-7 px-3 text-[11px]">1080p</ToggleGroupItem>
+              </ToggleGroup>
+            </div>
+          )}
+          {v && plan.notes.length > 0 && (
+            <ul className="flex flex-col gap-0.5 text-[11px] leading-snug text-muted-foreground" aria-label="What happens to this clip">
+              {plan.notes.map((n) => (
+                <li key={n} className="flex gap-1.5">
+                  <span aria-hidden className="mt-[6px] size-1 shrink-0 rounded-full bg-muted-foreground/60" />
+                  {n}
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+    </div>
   );
 }
 

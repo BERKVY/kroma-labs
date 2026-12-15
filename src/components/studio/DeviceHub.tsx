@@ -1,26 +1,30 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { QRCodeSVG } from "qrcode.react";
 import {
   ClipboardPaste,
+  CloudOff,
   Copy,
   FolderSearch,
+  Globe,
   HardDriveDownload,
   Loader2,
   MousePointerClick,
   RefreshCw,
+  Smartphone,
   Square,
   Usb,
   Wifi,
-  WifiOff,
 } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { IS_STATIC, p2pBase } from "@/lib/runtime";
 import { cn } from "@/lib/utils";
 import { importFiles } from "./actions";
-import { fetchBridgeInfo, rotateBridgeToken, type BridgeInfo } from "./bridgeClient";
+import { checkPhonePage, dropLink, fetchBridgeInfo, p2pHost, rotateBridgeToken, type BridgeInfo } from "./bridgeClient";
 import { pickAndWatch, rescanNow, resumeWatching, stopWatching, supportsFolderWatch } from "./folderWatch";
 import { store, useStudio } from "./store";
 import { notify } from "./motion/MotionToast";
@@ -45,7 +49,7 @@ export function DeviceHub() {
             Three zero-compression channels, all live at once — use whichever is fastest right now. Originals are never re-encoded.
           </DialogDescription>
         </DialogHeader>
-        <div className="grid gap-4 md:grid-cols-3">{open && <WifiChannel />}<FolderChannel /><DropChannel /></div>
+        <div className="grid gap-4 md:grid-cols-3">{open && <PhoneChannel />}<FolderChannel /><DropChannel /></div>
       </DialogContent>
     </Dialog>
   );
@@ -73,134 +77,365 @@ function Card({ n, icon, title, sub, children, live }: { n: number; icon: React.
   );
 }
 
-// ------------------------------------------------------------- Wi-Fi --
-function WifiChannel() {
-  const bridge = useStudio((s) => s.bridge);
-  const [info, setInfo] = useState<BridgeInfo | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [addr, setAddr] = useState(0);
+// ------------------------------------------------------ phone link: shared --
+export type LinkMode = "lan" | "p2p";
 
-  const load = useCallback(async () => {
-    const r = await fetchBridgeInfo();
-    if ("error" in r) setError(r.error);
-    else {
-      setInfo(r);
-      setError(null);
-    }
-  }, []);
+const segment = "h-8 flex-1 text-[11px] data-[state=on]:border-accent-gold/70 data-[state=on]:bg-accent-gold/10";
+
+/** "Same Wi-Fi" ↔ "Anywhere (P2P)". Also used by the Send to iPhone dialog. */
+export function LinkModeSwitch({ value, onChange, p2pLabel = "Anywhere (P2P)" }: { value: LinkMode; onChange: (m: LinkMode) => void; p2pLabel?: string }) {
+  return (
+    <ToggleGroup
+      type="single"
+      size="sm"
+      variant="outline"
+      value={value}
+      onValueChange={(v) => v && onChange(v as LinkMode)}
+      aria-label="Phone connection"
+      className="w-full"
+    >
+      <ToggleGroupItem value="lan" className={segment}>
+        <Wifi className="size-3" /> Same Wi-Fi
+      </ToggleGroupItem>
+      <ToggleGroupItem value="p2p" className={segment}>
+        <Globe className="size-3" /> {p2pLabel}
+      </ToggleGroupItem>
+    </ToggleGroup>
+  );
+}
+
+export function QrPlate({ url, title }: { url: string; title: string }) {
+  return (
+    <motion.div
+      key={url}
+      initial={{ opacity: 0, scale: 0.94, filter: "blur(6px)" }}
+      animate={{ opacity: 1, scale: 1, filter: "blur(0px)" }}
+      transition={SPRING}
+      data-link={process.env.NODE_ENV !== "production" ? url : undefined}
+      className="mx-auto w-full max-w-[220px] rounded-xl bg-white p-3 shadow-sm"
+    >
+      {/* Always dark-on-white: phone cameras read it reliably in both themes. */}
+      <QRCodeSVG value={url} size={512} level="M" marginSize={0} className="size-full" bgColor="#FFFFFF" fgColor="#09090B" title={title} />
+    </motion.div>
+  );
+}
+
+/** Same footprint as the QR, so the card doesn't jump while it loads. */
+export function QrPending({ children }: { children?: React.ReactNode }) {
+  return (
+    <div className="mx-auto grid aspect-square w-full max-w-[220px] place-items-center rounded-xl border border-border p-4 text-center">
+      <span className="flex flex-col items-center gap-2 text-[12px] leading-snug text-muted-foreground">
+        <Loader2 className="size-5 animate-spin" />
+        {children}
+      </span>
+    </div>
+  );
+}
+
+export function AddressPicker({ info, index, onPick }: { info: BridgeInfo; index: number; onPick: (i: number) => void }) {
+  if (info.addresses.length < 2) return null;
+  return (
+    <div className="flex flex-wrap gap-1" role="group" aria-label="Network address">
+      {info.addresses.map((x, i) => (
+        <button
+          key={x.address}
+          type="button"
+          aria-pressed={i === index}
+          onClick={() => onPick(i)}
+          className={cn(
+            "rounded-md border px-1.5 py-0.5 font-mono text-[10px] tabular-nums",
+            i === index ? "border-accent-gold text-foreground" : "border-border text-muted-foreground",
+          )}
+          title={x.name}
+        >
+          {x.address}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export const useP2PHost = () => useSyncExternalStore(p2pHost.subscribe, p2pHost.get, p2pHost.getServer);
+
+type PhonePage = "checking" | Awaited<ReturnType<typeof checkPhonePage>>;
+
+/** Brings the P2P host online, but only after the hosted phone page answered. */
+export function usePhonePage(): { page: PhonePage; recheck: () => void } {
+  const [page, setPage] = useState<PhonePage>("checking");
+  const [n, setN] = useState(0);
   useEffect(() => {
-    load();
-  }, [load]);
+    let off = false;
+    setPage("checking");
+    checkPhonePage().then((p) => {
+      if (off) return;
+      setPage(p);
+      if (p === "live") p2pHost.start();
+    });
+    return () => {
+      off = true;
+    };
+  }, [n]);
+  return { page, recheck: () => setN((x) => x + 1) };
+}
 
+const phonePageHost = () => p2pBase().replace(/^https?:\/\//, "");
+
+/** Everything that can stand between the user and a P2P QR code. Null = ready. */
+export function P2PGate({ page, recheck, lanHint }: { page: PhonePage; recheck: () => void; lanHint: boolean }) {
+  const host = useP2PHost();
+  if (page === "checking") return <QrPending>Checking the phone page…</QrPending>;
+  if (page === "live" && host.state === "ready") return null;
+  if (page === "live" && host.state !== "error" && !host.error) return <QrPending>Contacting the pairing service…</QrPending>;
+  const [title, body] =
+    page === "missing"
+      ? ["The phone page isn't online yet", `P2P opens ${phonePageHost()} on the phone, and that page didn't answer. It goes live with the first GitHub Pages deploy.`]
+      : page === "offline"
+        ? ["This computer is offline", "P2P needs internet access on both devices to introduce them."]
+        : ["Pairing service unreachable", host.error ?? "Try again in a moment."];
+  return (
+    <div role="status" className="flex flex-col items-start gap-2 rounded-lg border border-dashed border-border p-3 text-[12px] leading-snug">
+      <CloudOff className="size-4 text-muted-foreground" />
+      <p className="font-medium">{title}</p>
+      <p className="break-words text-muted-foreground">
+        {body}
+        {lanHint && " Same Wi-Fi works without it."}
+      </p>
+      <Button
+        variant="outline"
+        size="sm"
+        className="h-7 text-[11px]"
+        onClick={() => {
+          if (page === "live") p2pHost.start();
+          else recheck();
+        }}
+      >
+        <RefreshCw className="size-3" /> Check again
+      </Button>
+    </div>
+  );
+}
+
+/** What exactly leaves the two devices in P2P mode (peerjs defaults, see lib/p2p/protocol.ts). */
+export function P2PFootnote() {
+  return (
+    <p className="text-[11px] leading-snug text-muted-foreground">
+      Encrypted end to end between phone and computer. The PeerJS broker and a Google STUN server only help them find each other; they see IP
+      addresses, not files. If there is no direct route, a PeerJS relay passes the encrypted stream on without being able to read it.
+    </p>
+  );
+}
+
+export function TransferBar({ name, done, total, note, tone = "gold" }: { name: string; done: number; total: number; note?: string; tone?: "gold" | "ok" | "bad" }) {
+  const pct = (done / Math.max(1, total)) * 100;
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex justify-between gap-2 text-[11px]">
+        <span className="truncate">{name}</span>
+        <span className={cn("shrink-0 font-mono tabular-nums", tone === "ok" ? "text-emerald-600 dark:text-emerald-400" : tone === "bad" ? "text-destructive" : "text-muted-foreground")}>
+          {note ?? `${Math.floor(pct)}%`}
+        </span>
+      </div>
+      <div className="h-1 overflow-hidden rounded-full bg-muted">
+        <motion.div
+          className={cn("h-full", tone === "ok" ? "bg-emerald-500" : tone === "bad" ? "bg-destructive" : "bg-accent-gold")}
+          initial={false}
+          animate={{ width: `${pct}%` }}
+          transition={{ type: "tween", duration: 0.2 }}
+        />
+      </div>
+    </div>
+  );
+}
+
+const listMotion = {
+  initial: { opacity: 0, height: 0 },
+  animate: { opacity: 1, height: "auto" },
+  exit: { opacity: 0, height: 0 },
+  transition: SPRING,
+} as const;
+
+const copyLink = async (url: string) => {
+  try {
+    await navigator.clipboard.writeText(url);
+    notify.success("Drop link copied");
+  } catch {
+    notify.error("The browser blocked clipboard access");
+  }
+};
+
+// ---------------------------------------------------------- 1 · phone --
+function PhoneChannel() {
+  const bridge = useStudio((s) => s.bridge);
+  const host = useP2PHost();
+  const [info, setInfo] = useState<BridgeInfo | null>(null);
+  const [lanError, setLanError] = useState<string | null>(null);
+  const [mode, setMode] = useState<LinkMode>(() => (p2pHost.get().state === "off" ? "lan" : "p2p"));
+
+  useEffect(() => {
+    let off = false;
+    fetchBridgeInfo().then((r) => {
+      if (off) return;
+      if ("error" in r) {
+        setLanError(r.error);
+        setMode("p2p");
+      } else setInfo(r);
+    });
+    return () => {
+      off = true;
+    };
+  }, []);
+
+  const pick = (m: LinkMode) => {
+    setMode(m);
+    // Back to LAN: leave the broker again, unless something is still moving.
+    if (m === "lan" && !p2pHost.busy && !p2pHost.sharing) p2pHost.stop();
+  };
+
+  return (
+    <Card
+      n={1}
+      icon={<Smartphone className="size-4" />}
+      title="iPhone → computer"
+      sub={
+        mode === "lan"
+          ? "Scan with the iPhone camera. Same Wi-Fi network; files go straight to this PC — no cloud, no re-encoding."
+          : "Scan with the iPhone camera from any network. Files travel straight to this tab, are SHA-256 checked and never re-encoded."
+      }
+      live={mode === "lan" ? bridge.status === "online" && !!bridge.device : host.phones.some((p) => !p.share)}
+    >
+      {info && <LinkModeSwitch value={mode} onChange={pick} />}
+      {mode === "lan" ? <LanPairing info={info} setInfo={setInfo} /> : <P2PPairing lanAvailable={!!info} lanError={IS_STATIC ? null : lanError} />}
+    </Card>
+  );
+}
+
+function LanPairing({ info, setInfo }: { info: BridgeInfo | null; setInfo: React.Dispatch<React.SetStateAction<BridgeInfo | null>> }) {
+  const bridge = useStudio((s) => s.bridge);
+  const [addr, setAddr] = useState(0);
   const a = info?.addresses[addr] ?? info?.addresses[0];
   const url = info && a ? `http://${a.address}:${info.port}/drop?token=${info.token}` : null;
   const incoming = Object.entries(bridge.incoming);
 
   return (
-    <Card
-      n={1}
-      icon={<Wifi className="size-4" />}
-      title="iPhone → PC over Wi-Fi"
-      sub="Scan with the iPhone camera. Same Wi-Fi network; files go straight to this PC — no cloud, no re-encoding."
-      live={bridge.status === "online" && !!bridge.device}
-    >
-      {error ? (
-        <div className="flex flex-col gap-2 rounded-lg border border-dashed border-border p-3 text-[12px] text-muted-foreground">
-          <WifiOff className="size-4" />
-          <p>{error}</p>
-          <p className="font-mono text-[11px]">npm run dev → open http://localhost:3000</p>
-        </div>
-      ) : !info || !url ? (
-        <div className="grid aspect-square place-items-center rounded-lg border border-border">
-          {info && !info.addresses.length ? (
-            <p className="p-4 text-center text-[12px] text-muted-foreground">No LAN address found — connect this PC to Wi-Fi or Ethernet.</p>
-          ) : (
-            <Loader2 className="size-5 animate-spin text-muted-foreground" />
-          )}
+    <>
+      {!info ? (
+        <QrPending />
+      ) : !url ? (
+        <div className="grid place-items-center rounded-lg border border-dashed border-border p-4 text-center text-[12px] text-muted-foreground">
+          No LAN address found — connect this PC to Wi-Fi or Ethernet.
         </div>
       ) : (
         <>
-          <motion.div
-            key={url}
-            initial={{ opacity: 0, scale: 0.94, filter: "blur(6px)" }}
-            animate={{ opacity: 1, scale: 1, filter: "blur(0px)" }}
-            transition={SPRING}
-            className="mx-auto w-full max-w-[220px] rounded-xl bg-white p-3 shadow-sm"
-          >
-            {/* Always dark-on-white: phone cameras read it reliably in both themes. */}
-            <QRCodeSVG value={url} size={512} level="M" marginSize={0} className="size-full" bgColor="#FFFFFF" fgColor="#09090B" title="Scan to open KROMA Drop" />
-          </motion.div>
-          {info.addresses.length > 1 && (
-            <div className="flex flex-wrap gap-1">
-              {info.addresses.map((x, i) => (
-                <button
-                  key={x.address}
-                  type="button"
-                  onClick={() => setAddr(i)}
-                  className={cn(
-                    "rounded-md border px-1.5 py-0.5 font-mono text-[10px] tabular-nums",
-                    i === addr ? "border-accent-gold text-foreground" : "border-border text-muted-foreground",
-                  )}
-                  title={x.name}
-                >
-                  {x.address}
-                </button>
-              ))}
-            </div>
-          )}
+          <QrPlate url={url} title="Scan to open KROMA Drop" />
+          <AddressPicker info={info} index={addr} onPick={setAddr} />
           <p className="truncate font-mono text-[10px] text-muted-foreground" title={url}>
             {a?.address}:{info.port}/drop
           </p>
-          <div className="flex gap-1.5">
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-7 flex-1 text-[11px]"
-              onClick={async () => {
-                await navigator.clipboard.writeText(url).catch(() => 0);
-                notify.success("Drop link copied");
-              }}
-            >
-              <Copy className="size-3" /> Copy link
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-7 text-[11px]"
-              title="Invalidate the old QR code"
-              onClick={async () => {
-                const t = await rotateBridgeToken();
-                if (t) setInfo((i) => (i ? { ...i, token: t } : i));
-                notify.info("New session — previously scanned phones are disconnected");
-              }}
-            >
-              <RefreshCw className="size-3" /> New session
-            </Button>
-          </div>
+          <PairingButtons
+            url={url}
+            onNew={async () => {
+              const t = await rotateBridgeToken();
+              if (t) setInfo((i) => (i ? { ...i, token: t } : i));
+              notify.info("New session — previously scanned phones are disconnected");
+            }}
+          />
         </>
       )}
-      <div className="flex items-center justify-between font-mono text-[10px] tracking-wider text-muted-foreground">
-        <span>
-          {bridge.status === "online" ? (bridge.device ? `${bridge.device.toUpperCase()} PAIRED` : "WAITING FOR PHONE") : bridge.status.toUpperCase()}
-        </span>
-        <span className="tabular-nums">
-          <NumberPop value={bridge.received} /> RECEIVED
-        </span>
-      </div>
+      <StatusRow received={bridge.received}>
+        {bridge.status === "online" ? (bridge.device ? `${bridge.device.toUpperCase()} PAIRED` : "WAITING FOR PHONE") : bridge.status.toUpperCase()}
+      </StatusRow>
       <AnimatePresence initial={false}>
         {incoming.map(([id, f]) => (
-          <motion.div key={id} initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={SPRING} className="flex flex-col gap-1">
-            <div className="flex justify-between gap-2 text-[11px]">
-              <span className="truncate">{f.name}</span>
-              <span className="font-mono tabular-nums text-muted-foreground">{Math.round((f.received / Math.max(1, f.total)) * 100)}%</span>
-            </div>
-            <div className="h-1 overflow-hidden rounded-full bg-muted">
-              <motion.div className="h-full bg-accent-gold" animate={{ width: `${(f.received / Math.max(1, f.total)) * 100}%` }} transition={{ type: "tween", duration: 0.2 }} />
-            </div>
+          <motion.div key={id} {...listMotion}>
+            <TransferBar name={f.name} done={f.received} total={f.total} />
           </motion.div>
         ))}
       </AnimatePresence>
-    </Card>
+    </>
+  );
+}
+
+function P2PPairing({ lanAvailable, lanError }: { lanAvailable: boolean; lanError: string | null }) {
+  const host = useP2PHost();
+  const received = useStudio((s) => s.bridge.received);
+  const { page, recheck } = usePhonePage();
+  const ready = page === "live" && host.state === "ready";
+  const url = ready && host.peerId && host.dropKey ? dropLink(host.peerId, host.dropKey) : null;
+  const phones = host.phones.filter((p) => !p.share);
+  const incoming = host.transfers.filter((t) => t.dir === "in").slice(0, 4);
+  const moving = incoming.some((t) => t.status === "moving");
+
+  const status = !ready
+    ? phones.length
+      ? "PAIRED"
+      : "OFFLINE"
+    : !phones.length
+      ? moving
+        ? "PHONE DISCONNECTED"
+        : "WAITING FOR PHONE"
+      : moving
+        ? "RECEIVING"
+        : `${phones.length > 1 ? `${phones.length} PHONES` : phones[0].device.toUpperCase()} PAIRED${phones[0].route === "relay" ? " · RELAYED" : phones[0].route === "direct" ? " · DIRECT" : ""}`;
+
+  return (
+    <>
+      {url ? (
+        <>
+          <QrPlate url={url} title="Scan to open KROMA Drop (P2P)" />
+          <p className="truncate font-mono text-[10px] text-muted-foreground">{phonePageHost()}/drop</p>
+          <PairingButtons
+            url={url}
+            onNew={() => {
+              p2pHost.newSession();
+              notify.info("New session — previously scanned phones are disconnected");
+            }}
+          />
+        </>
+      ) : (
+        <P2PGate page={page} recheck={recheck} lanHint={lanAvailable} />
+      )}
+      <StatusRow received={received}>{status}</StatusRow>
+      <AnimatePresence initial={false}>
+        {incoming.map((t) => (
+          <motion.div key={t.id} {...listMotion}>
+            <TransferBar
+              name={t.name}
+              done={t.moved}
+              total={t.size}
+              tone={t.status === "verified" ? "ok" : t.status === "failed" ? "bad" : "gold"}
+              note={t.status === "verified" ? "SHA-256 ✓" : t.status === "failed" ? "FAILED" : undefined}
+            />
+            {t.error && <p className="mt-1 text-[11px] text-destructive">{t.error}</p>}
+          </motion.div>
+        ))}
+      </AnimatePresence>
+      <P2PFootnote />
+      {lanError && <p className="text-[11px] leading-snug text-muted-foreground">Same-Wi-Fi pairing is off: {lanError}</p>}
+    </>
+  );
+}
+
+function PairingButtons({ url, onNew }: { url: string; onNew: () => void }) {
+  return (
+    <div className="flex gap-1.5">
+      <Button variant="outline" size="sm" className="h-7 flex-1 text-[11px]" onClick={() => copyLink(url)}>
+        <Copy className="size-3" /> Copy link
+      </Button>
+      <Button variant="ghost" size="sm" className="h-7 text-[11px]" title="Invalidate the old QR code" onClick={onNew}>
+        <RefreshCw className="size-3" /> New session
+      </Button>
+    </div>
+  );
+}
+
+function StatusRow({ received, children }: { received: number; children: React.ReactNode }) {
+  return (
+    <div className="flex items-center justify-between gap-2 font-mono text-[10px] tracking-wider text-muted-foreground">
+      <span role="status">{children}</span>
+      <span className="shrink-0 tabular-nums">
+        <NumberPop value={received} /> RECEIVED
+      </span>
+    </div>
   );
 }
 
@@ -265,7 +500,7 @@ function FolderChannel() {
       {w.error && <p className="text-[11px] text-destructive">{w.error}</p>}
       <p className="rounded-lg bg-muted/60 px-2.5 py-2 text-[11px] leading-snug text-muted-foreground">
         <span className="font-medium text-foreground">iPhone over cable on Windows</span> mounts as a media device (MTP), which browsers
-        can&apos;t open. Use the Wi-Fi bridge, or import to a folder with the Windows Photos app and watch that folder.
+        can&apos;t open. Use channel 1, or import to a folder with the Windows Photos app and watch that folder.
       </p>
       <input
         ref={fallback}

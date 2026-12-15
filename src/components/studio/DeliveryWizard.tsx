@@ -6,9 +6,11 @@ import {
   Layers,
   Lock,
   LockOpen,
+  QrCode,
   ShieldCheck,
   ShieldOff,
   Sparkles,
+  Sun,
 } from "lucide-react";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Button } from "@/components/ui/button";
@@ -17,8 +19,10 @@ import { Separator } from "@/components/ui/separator";
 import { PLATFORMS, MB, formatBytes, type PlatformId } from "@/engine/smartCompressor";
 import type { FillMode } from "@/engine/canvasFill";
 import { cn } from "@/lib/utils";
-import { deliveryPlatform, exportActive, exportBatch, effectiveMaxBytes } from "./actions";
-import { ExportAdvisor } from "./ExportAdvisor";
+import { deliveryPlatform, exportActive, exportBatch, effectiveMaxBytes, videoPlanFor } from "./actions";
+import { ExportAdvisor, useMtCore } from "./ExportAdvisor";
+import { labEnabled } from "./labs";
+import { MusicStoryCard } from "./MusicStoryCard";
 import { activeItem, store, useStudio, type StudioState } from "./store";
 import { MorphSelect } from "./motion/MorphSelect";
 import { PlatformBadges } from "./motion/PlatformBadges";
@@ -44,6 +48,11 @@ export function DeliveryWizard({ showSummary = true }: { showSummary?: boolean }
   const platform = deliveryPlatform({ ...store.get(), delivery: d }, item);
   const maxBytes = useStudio((s) => effectiveMaxBytes(s, platform));
   const isVideo = item?.kind === "video";
+  const isPhoto = item?.kind === "image";
+  const plan = videoPlanFor(d, item, useMtCore());
+  const hlg = isVideo && plan.output === "hlg";
+  const png = d.platformId === "x" && d.pngBypass;
+  const gainMapLab = useStudio((s) => labEnabled(s, "gainMap"));
   const needsFill =
     !!platform.frame && !!item && Math.abs(item.width / item.height - platform.frame.w / platform.frame.h) > 0.02;
 
@@ -150,7 +159,9 @@ export function DeliveryWizard({ showSummary = true }: { showSummary?: boolean }
             className="w-full"
           >
             {isVideo ? (
-              <ToggleGroupItem value="mp4" className="h-8 flex-1 font-mono text-[11px]">H.264</ToggleGroupItem>
+              <ToggleGroupItem value="mp4" className="h-8 flex-1 font-mono text-[11px]">
+                {hlg ? "HEVC 10-bit" : plan.codec === "hevc" ? "HEVC" : "H.264"}
+              </ToggleGroupItem>
             ) : (
               <>
                 <ToggleGroupItem value="jpeg" className="h-8 flex-1 font-mono text-[11px]">JPEG</ToggleGroupItem>
@@ -160,6 +171,13 @@ export function DeliveryWizard({ showSummary = true }: { showSummary?: boolean }
           </ToggleGroup>
         </div>
       </div>
+
+      {isPhoto && item.hasGainMap && gainMapLab && (
+        <p className="-mt-2 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+          <Sun className={cn("size-3 shrink-0", d.format === "jpeg" && !png && "text-accent-gold")} />
+          {png ? "PNG drops the photo's HDR gain map" : d.format === "jpeg" ? "HDR gain map will be preserved" : "WebP drops the HDR gain map. Pick JPEG to keep it"}
+        </p>
+      )}
 
       <div className="flex flex-col gap-1">
         <span className="text-[11px] text-muted-foreground">File name</span>
@@ -186,18 +204,11 @@ export function DeliveryWizard({ showSummary = true }: { showSummary?: boolean }
           hint="Strip GPS & serial numbers · keep camera / lens data"
         />
         <SpringCheckbox
-          checked={d.sharpenOutput}
-          onChange={(v) => setDelivery({ sharpenOutput: v })}
-          label="Output sharpening"
-          hint="Pre-compensates the downscale before encoding"
-          disabled={isVideo}
-        />
-        <SpringCheckbox
-          checked
+          checked={!hlg}
           onChange={() => undefined}
           disabled
           label="Enforce sRGB IEC61966-2.1"
-          hint="Display P3 / wide gamut converted on decode · always on"
+          hint={hlg ? "Off for this clip: HDR export stays in HLG BT.2020" : "Display P3 / wide gamut converted on decode · always on"}
         />
         <SpringCheckbox
           checked={d.stamp}
@@ -207,21 +218,47 @@ export function DeliveryWizard({ showSummary = true }: { showSummary?: boolean }
         />
       </div>
 
-      <ExportControls readyCount={readyCount} maxBytes={maxBytes} hasItem={!!item} />
+      <div role="group" aria-label="Pro encoding tricks" className="flex flex-col">
+        <h4 className="pb-1 font-mono text-[10px] font-medium tracking-[0.14em] text-muted-foreground uppercase">Pro encoding tricks</h4>
+        <SpringCheckbox
+          checked={d.sharpenOutput}
+          onChange={(v) => setDelivery({ sharpenOutput: v })}
+          label="Pre-upload output sharpening"
+          hint="0.6 px at 18 %, to offset the platform's own softening"
+        />
+        <SpringCheckbox
+          checked={d.dither}
+          onChange={(v) => setDelivery({ dither: v })}
+          label="Anti-banding night dither"
+          hint="1.5 % micro-grain in the shadows so dark skies don't break into steps"
+        />
+        <SpringCheckbox
+          checked={d.cfrLock || hlg}
+          onChange={(v) => setDelivery({ cfrLock: v })}
+          disabled={isPhoto || hlg}
+          label="Strict 60 fps and audio lock"
+          hint={
+            isPhoto
+              ? "Video only"
+              : "Constant 60 fps, keyframe every second, AAC 320 kb/s 48 kHz. 24/30 fps footage gets repeated frames, not invented ones"
+          }
+        />
+      </div>
+
+      <ExportControls readyCount={readyCount} maxBytes={isVideo ? null : maxBytes} hasItem={!!item} />
+      {isPhoto && <MusicStoryCard />}
       {showSummary && <ExportSummary />}
     </div>
   );
 }
 
-function ExportControls({ readyCount, maxBytes, hasItem }: { readyCount: number; maxBytes: number; hasItem: boolean }) {
+function ExportControls({ readyCount, maxBytes, hasItem }: { readyCount: number; maxBytes: number | null; hasItem: boolean }) {
   const job = useStudio((s) => s.job);
   const working = job.status === "working";
   const label = working
     ? job.batch
       ? `Encoding ${Math.min(job.batch.done + 1, job.batch.total)}/${job.batch.total}…`
-      : job.label === "Encoding sRGB" || job.label.startsWith("Encoding")
-        ? "Encoding sRGB…"
-        : `${job.label}…`
+      : `${job.label}…`
     : job.status === "done"
       ? "Exported"
       : "Optimize & Export";
@@ -259,7 +296,11 @@ function ExportControls({ readyCount, maxBytes, hasItem }: { readyCount: number;
 
       <div className="flex items-center justify-between gap-2">
         <span className="font-mono text-[10px] text-muted-foreground tabular-nums">
-          BUDGET <NumberPop value={maxBytes / MB} format={(v) => `${v.toFixed(2)} MB`} />
+          {maxBytes !== null && (
+            <>
+              BUDGET <NumberPop value={maxBytes / MB} format={(v) => `${v.toFixed(2)} MB`} />
+            </>
+          )}
         </span>
         <Button variant="ghost" size="sm" className="h-7 text-[11px]" disabled={readyCount < 2 || working} onClick={() => exportBatch()}>
           <Layers data-icon="inline-start" />
@@ -320,9 +361,16 @@ export function ExportSummary() {
             <SuccessCheck size={16} />
             Export summary
           </span>
-          <Badge variant="outline" className="font-mono text-[9px] tracking-wider">
-            {r.platformId.toUpperCase()}
-          </Badge>
+          <span className="flex items-center gap-1">
+            {r.hdr && (
+              <Badge className="bg-accent-gold font-mono text-[9px] tracking-wider text-accent-gold-foreground">
+                {r.hdr === "hlg" ? "HLG 10-BIT" : "HDR GAIN MAP"}
+              </Badge>
+            )}
+            <Badge variant="outline" className="font-mono text-[9px] tracking-wider">
+              {r.platformId.toUpperCase()}
+            </Badge>
+          </span>
         </div>
         <div className="grid grid-cols-2 gap-3">
           <div className="flex flex-col">
@@ -345,12 +393,18 @@ export function ExportSummary() {
         </div>
         <Separator />
         <TextReveal revealKey={r.id} lines={lines} className="font-mono text-[10.5px] tabular-nums" />
-        <Button variant="outline" size="sm" asChild>
-          <a href={r.url} download={r.fileName}>
-            <Download data-icon="inline-start" />
-            {r.fileName}
-          </a>
-        </Button>
+        <div className="flex flex-col gap-1.5">
+          <Button variant="outline" size="sm" asChild>
+            <a href={r.url} download={r.fileName} title={r.fileName} className="min-w-0">
+              <Download data-icon="inline-start" />
+              <span className="truncate">{r.fileName}</span>
+            </a>
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => store.set({ sendToPhone: r })}>
+            <QrCode data-icon="inline-start" />
+            Send to iPhone (QR)
+          </Button>
+        </div>
       </div>
     </TiltCard>
   );

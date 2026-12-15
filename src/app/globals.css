@@ -31,6 +31,7 @@
   --color-hairline: var(--hairline);
   --color-accent-gold: var(--accent-gold);
   --color-accent-gold-foreground: var(--accent-gold-foreground);
+  --text-color-accent-gold: var(--accent-gold-text);
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
@@ -60,6 +61,7 @@
   --accent: #f4f4f5;
   --accent-foreground: #18181b;
   --accent-gold: #d97706;
+  --accent-gold-text: #b45309; /* small text on light panels: ≥4.5:1 */
   --accent-gold-foreground: #0b0b0c;
   --destructive: #dc2626;
   --border: #e4e4e7;
@@ -90,6 +92,7 @@
   --accent: #1a1a1f;
   --accent-foreground: #e4e4e7;
   --accent-gold: #f59e0b;
+  --accent-gold-text: #f59e0b;
   --accent-gold-foreground: #0b0b0c;
   --destructive: #ef4444;
   --border: rgba(255, 255, 255, 0.08);

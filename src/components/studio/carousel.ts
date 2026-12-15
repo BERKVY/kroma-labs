@@ -11,6 +11,7 @@ import { buildExif } from "@/engine/exifWriter";
 import { MB } from "@/engine/smartCompressor";
 import { activeItem, getEngine, store, type MediaItem } from "./store";
 import { commitParams, downloadBlob, stamp, zipResults } from "./actions";
+import { brushMaskFor, gateParams } from "./labs";
 
 export const SLIDE_W = 1080;
 export const SLIDE_H = 1350;
@@ -73,7 +74,7 @@ export function gradedPreview(edge = 1600): { url: string; w: number; h: number 
   const s = Math.min(1, edge / Math.max(item.width, item.height));
   const w = Math.round(item.width * s);
   const h = Math.round(item.height * s);
-  const img = engine.renderToImageData(w, h, { params: store.get().params });
+  const img = engine.renderToImageData(w, h, { params: gateParams(store.get().params, store.get()) });
   const c = document.createElement("canvas");
   c.width = w;
   c.height = h;
@@ -95,8 +96,9 @@ export async function exportCarousel(
 
   opts.onProgress("Rendering grade", 0.05);
   engine.setSource(item.source, item.width, item.height);
+  engine.setBrushMask(brushMaskFor(item.id, s));
   const graded = engine.renderToImageData(item.width, item.height, {
-    params: item.params,
+    params: gateParams(item.params, s),
     grainRes: [Math.round((panoW * item.width) / plan.crop.w), Math.round((SLIDE_H * item.height) / plan.crop.h)],
   });
   engine.render();
@@ -116,6 +118,7 @@ export async function exportCarousel(
       format: "jpeg",
       maxBytes,
       sharpen: s.delivery.sharpenOutput,
+      dither: s.delivery.dither,
       exif,
     });
     slides.push({ index: i + 1, blob: res.blob, url: URL.createObjectURL(res.blob), bytes: res.blob.size, quality: res.quality, ssim: res.ssim });

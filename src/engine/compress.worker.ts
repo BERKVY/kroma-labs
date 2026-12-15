@@ -5,7 +5,7 @@
  * quality optimisation and SSIM scoring. Falls back to OffscreenCanvas codecs
  * if a WASM module cannot be instantiated.
  */
-import { binarySearchQuality, outputSharpen, type OutputFormat, type SearchStep } from "./smartCompressor";
+import { binarySearchQuality, nightDither, outputSharpen, type OutputFormat, type SearchStep } from "./smartCompressor";
 import { ssim } from "./ssim";
 import { insertExif } from "./exifWriter";
 
@@ -22,12 +22,15 @@ export type WorkerRequest =
       minQuality: number;
       maxQuality: number;
       sharpen: boolean;
+      dither: boolean;
       exif: Uint8Array | null;
-    };
+    }
+  | { id: number; type: "gray"; pixels: Uint8ClampedArray; width: number; height: number; quality: number };
 
 export type WorkerResponse =
   | { id: number; type: "step"; step: SearchStep }
   | { id: number; type: "resized"; image: ImageData; method: string }
+  | { id: number; type: "gray"; data: ArrayBuffer }
   | {
       id: number;
       type: "optimized";
@@ -137,9 +140,20 @@ self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
       post({ id: req.id, type: "resized", image, method }, [image.data.buffer]);
       return;
     }
+    if (req.type === "gray") {
+      const rgba = new ImageData(req.width, req.height);
+      for (let i = 0; i < req.pixels.length; i++) rgba.data.fill(req.pixels[i], i * 4, i * 4 + 3)[i * 4 + 3] = 255;
+      const jpeg = await import("@jsquash/jpeg");
+      // color_space 1 = JCS_GRAYSCALE: a real single-component file.
+      const data = await jpeg.encode(rgba, { quality: req.quality, progressive: false, color_space: 1 });
+      post({ id: req.id, type: "gray", data }, [data]);
+      return;
+    }
     if (req.type === "optimize") {
       const codec = await getCodec(req.format);
-      const src = req.sharpen ? outputSharpen(req.image) : req.image;
+      // Sharpen first: the grain must not be amplified by it.
+      const sharp = req.sharpen ? outputSharpen(req.image) : req.image;
+      const src = req.dither ? nightDither(sharp) : sharp;
       const result = await binarySearchQuality({
         encode: (q) => codec.encode(src, q),
         maxBytes: req.maxBytes - (req.exif ? req.exif.length + 16 : 0),

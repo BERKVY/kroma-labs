@@ -5,7 +5,7 @@
  * BETA / WIP drawer with the "Promote to Core" flow.
  */
 import { motion } from "framer-motion";
-import { Brush, Compass, Eraser, FlaskConical, Grid3x3, Moon, Sparkles, Sun, Wand2 } from "lucide-react";
+import { Brush, Compass, Eraser, FlaskConical, Grid3x3, Lamp, Moon, Sparkles, Sun, Wand2, Zap } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -102,7 +102,7 @@ function ToolHeader({ id, icon }: { id: LabId; icon: React.ReactNode }) {
   );
 }
 
-function ParamSlider({ k, label, min = 0, max = 100, def = 0, fmt }: { k: "halation" | "halationThreshold" | "halationRadius" | "denoise" | "skinSmooth" | "heal" | "straighten"; label: string; min?: number; max?: number; def?: number; fmt?: (v: number) => string }) {
+function ParamSlider({ k, label, min = 0, max = 100, def = 0, fmt }: { k: "halation" | "halationThreshold" | "halationRadius" | "denoise" | "skinSmooth" | "heal" | "straighten" | "castFix" | "neonTame"; label: string; min?: number; max?: number; def?: number; fmt?: (v: number) => string }) {
   const v = useStudio((s) => s.params[k]);
   return (
     <SliderRow
@@ -126,7 +126,9 @@ export function LabsTools() {
   const denoise = useLab("denoise").on;
   const brushOn = useLab("skinBrush").on;
   const horizon = useLab("horizon").on;
-  const any = halation || denoise || brushOn || horizon;
+  const cast = useLab("castFix").on;
+  const neon = useLab("neonTame").on;
+  const any = halation || denoise || brushOn || horizon || cast || neon;
   const isVideo = useStudio((st) => activeItem(st)?.kind === "video");
 
   return (
@@ -158,6 +160,18 @@ export function LabsTools() {
         <div className="flex flex-col">
           <ToolHeader id="denoise" icon={<Moon className="size-3.5" />} />
           <ParamSlider k="denoise" label="Strength" />
+        </div>
+      )}
+      {cast && (
+        <div className="flex flex-col">
+          <ToolHeader id="castFix" icon={<Lamp className="size-3.5" />} />
+          <ParamSlider k="castFix" label="Neutralise light" />
+        </div>
+      )}
+      {neon && (
+        <div className="flex flex-col">
+          <ToolHeader id="neonTame" icon={<Zap className="size-3.5" />} />
+          <ParamSlider k="neonTame" label="Tame LED light" />
         </div>
       )}
       {brushOn && <BrushTool />}
@@ -227,6 +241,7 @@ function HorizonTool() {
       c.width = Math.max(1, Math.round(item.width * s));
       c.height = Math.max(1, Math.round(item.height * s));
       const ctx = c.getContext("2d", { willReadFrequently: true })!;
+      ctx.imageSmoothingQuality = "high"; // aliased edges from a 12 MP frame hide small tilts
       ctx.drawImage(item.source as CanvasImageSource, 0, 0, c.width, c.height);
       const r = detectHorizon(ctx.getImageData(0, 0, c.width, c.height));
       if (r.confidence < 0.15) {

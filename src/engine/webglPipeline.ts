@@ -53,12 +53,20 @@ export const PREVIEW_MAX_EDGE = 2560;
 const HALO_EDGE = 512;
 
 /** Source statistics driving Magic Polish (computed from a 128px proxy). */
+/** sRGB byte → linear^6, for the Minkowski mean in the cast estimate. */
+const SRGB_LIN6 = Float64Array.from({ length: 256 }, (_, i) => {
+  const v = i / 255;
+  return (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4) ** 6;
+});
+
 interface SourceStats {
   p25: number;
   p50: number;
   p98: number;
   clip: number;
   sat: number;
+  castR: number; // linear gains that make the average light neutral (green = 1)
+  castB: number;
 }
 
 /** Crop-to-fill scale for a rotation of `rad` on an image of aspect `a` (w/h). */
@@ -571,6 +579,7 @@ export class GradingEngine {
     const hist = new Uint32Array(256);
     let clip = 0;
     let sat = 0;
+    let cr = 0, cg = 0, cb = 0, cn = 0;
     const n = w * h;
     for (let i = 0; i < px.length; i += 4) {
       const r = px[i], g = px[i + 1], b = px[i + 2];
@@ -579,7 +588,17 @@ export class GradingEngine {
       const mn = Math.min(r, g, b);
       if (mx >= 250) clip++;
       sat += mx > 0 ? (mx - mn) / mx : 0;
+      // Cast estimate (shades-of-grey, p = 6): skip clipped, near-black and
+      // strongly coloured pixels, which say more about objects than the light.
+      if (mx < 250 && mx > 20 && mx - mn < mx * 0.65) {
+        cr += SRGB_LIN6[r];
+        cg += SRGB_LIN6[g];
+        cb += SRGB_LIN6[b];
+        cn++;
+      }
     }
+    const ref = Math.cbrt(Math.sqrt(cg)); // ^(1/6)
+    const gain = (sum: number) => (cn > n * 0.02 && sum > 0 ? Math.min(2.2, Math.max(0.45, ref / Math.cbrt(Math.sqrt(sum)))) : 1);
     const pct = (q: number) => {
       let acc = 0;
       for (let i = 0; i < 256; i++) {
@@ -588,7 +607,7 @@ export class GradingEngine {
       }
       return 1;
     };
-    const next: SourceStats = { p25: pct(0.25), p50: pct(0.5), p98: pct(0.98), clip: clip / n, sat: sat / n };
+    const next: SourceStats = { p25: pct(0.25), p50: pct(0.5), p98: pct(0.98), clip: clip / n, sat: sat / n, castR: gain(cr), castB: gain(cb) };
     // Video: ease toward the new frame's stats so the auto-grade doesn't flicker.
     const prev = this.stats;
     if (prev && this.videoFrame) {
@@ -607,6 +626,16 @@ export class GradingEngine {
     const vib = 0.42 - 0.32 * sat01((st.sat - 0.15) / 0.4);
     const mc = 0.85;
     return [hl, sh, vib, mc];
+  }
+
+  /** Linear-light gains for Indoor Cast Fix, luminance-preserving. */
+  private castGains(): [number, number, number] {
+    const k = Math.min(1, this.params.castFix / 100);
+    if (!(k > 0) || !this.stats) return [1, 1, 1];
+    const r = this.stats.castR ** k;
+    const b = this.stats.castB ** k;
+    const l = 0.2126 * r + 0.7152 + 0.0722 * b;
+    return [r / l, 1 / l, b / l];
   }
 
   /** Bright-pass → halation blur (A) → wider bloom (C). Cached by source + threshold + radius. */
@@ -725,6 +754,7 @@ export class GradingEngine {
       this.ensureBlurS();
       this.ensureStats();
     }
+    if (p.castFix > 0) this.ensureStats();
     if (p.halation > 0) this.ensureHalo();
     if (this.brushMask && p.heal > 0) this.ensureHeal();
     else if (this.healT) {
@@ -940,6 +970,8 @@ export class GradingEngine {
     // Labs.
     gl.uniform1f(u("u_polish"), polishOn ? Math.min(1, p.polish / 100) : 0);
     gl.uniform4fv(u("u_polishK"), polishOn ? this.polishGains() : [0, 0, 0, 0]);
+    gl.uniform3fv(u("u_castGain"), this.castGains());
+    gl.uniform1f(u("u_neon"), Math.min(1, Math.max(0, p.neonTame / 100)));
     gl.uniform1f(u("u_halation"), haloOn ? Math.min(1, p.halation / 100) : 0);
     gl.uniform1f(u("u_halThr"), Math.min(1, Math.max(0, p.halationThreshold / 100)));
     const geo = this.straightenGeom();
@@ -1050,7 +1082,7 @@ export class GradingEngine {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
 
     // Polish gains come from the real source: measure it before the swap.
-    if (this.params.polish > 0 && this.hasSource) this.ensureStats();
+    if ((this.params.polish > 0 || this.params.castFix > 0) && this.hasSource) this.ensureStats();
     const savedSrc = this.srcTex;
     this.srcTex = idTex;
     const t = this.target(w, h, null, true);

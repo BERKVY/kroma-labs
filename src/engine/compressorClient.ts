@@ -93,12 +93,21 @@ export async function lanczosResize(img: ImageData, width: number, height: numbe
   }
 }
 
+/** Single-component JPEG (gain maps). Needs the codec worker. */
+export async function encodeGray(pixels: Uint8ClampedArray, width: number, height: number, quality: number): Promise<ArrayBuffer> {
+  const r = await call({ type: "gray", pixels, width, height, quality }, []);
+  if (r.type !== "gray") throw new Error("unexpected");
+  return r.data;
+}
+
 export async function optimize(
   img: ImageData,
   o: {
     format: OutputFormat;
     maxBytes: number;
     sharpen: boolean;
+    /** Shadow-weighted 1.5 % micro-grain against banding (off by default). */
+    dither?: boolean;
     exif: Uint8Array | null;
     minQuality?: number;
     maxQuality?: number;
@@ -117,6 +126,7 @@ export async function optimize(
         minQuality: o.minQuality ?? 40,
         maxQuality: o.maxQuality ?? 96,
         sharpen: o.sharpen,
+        dither: o.dither ?? false,
         exif: o.exif,
       },
       [copy.data.buffer],

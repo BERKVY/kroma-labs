@@ -172,24 +172,80 @@ export async function binarySearchQuality(o: SearchOptions): Promise<SearchResul
   return { quality: best.q, data: best.data, steps, overBudget: false };
 }
 
-/** Light output sharpening to pre-compensate for the downscale (3×3 unsharp). */
-export function outputSharpen(img: ImageData, amount = 0.35): ImageData {
+/**
+ * Output sharpening to pre-compensate for the platform's downscale: a true
+ * Gaussian unsharp mask, applied to luma only so edges don't pick up colour.
+ */
+export function outputSharpen(img: ImageData, amount = 0.18, sigma = 0.6): ImageData {
   const { width: w, height: h, data: s } = img;
+  const luma = new Float32Array(w * h);
+  for (let i = 0; i < luma.length; i++) luma[i] = 0.2126 * s[i * 4] + 0.7152 * s[i * 4 + 1] + 0.0722 * s[i * 4 + 2];
+  const blur = gaussian(luma, w, h, sigma);
   const out = new Uint8ClampedArray(s.length);
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const i = (y * w + x) * 4;
-      const n = ((y > 0 ? y - 1 : y) * w + x) * 4;
-      const so = ((y < h - 1 ? y + 1 : y) * w + x) * 4;
-      const e = (y * w + (x < w - 1 ? x + 1 : x)) * 4;
-      const wv = (y * w + (x > 0 ? x - 1 : x)) * 4;
-      for (let c = 0; c < 3; c++) {
-        const blur = (s[n + c] + s[so + c] + s[e + c] + s[wv + c]) * 0.25;
-        out[i + c] = s[i + c] + (s[i + c] - blur) * amount;
-      }
-      out[i + 3] = 255;
-    }
+  for (let i = 0; i < luma.length; i++) {
+    const d = (luma[i] - blur[i]) * amount;
+    for (let c = 0; c < 3; c++) out[i * 4 + c] = s[i * 4 + c] + d;
+    out[i * 4 + 3] = 255;
   }
+  return new ImageData(out, w, h);
+}
+
+/** Separable Gaussian, edges clamped. */
+function gaussian(src: Float32Array, w: number, h: number, sigma: number): Float32Array {
+  const r = Math.ceil(sigma * 3);
+  const k = Array.from({ length: 2 * r + 1 }, (_, i) => Math.exp(-((i - r) ** 2) / (2 * sigma * sigma)));
+  const sum = k.reduce((a, b) => a + b);
+  const pass = (from: Float32Array, horizontal: boolean) => {
+    const to = new Float32Array(from.length);
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++) {
+        let v = 0;
+        for (let t = -r; t <= r; t++) {
+          const at = horizontal ? y * w + Math.min(w - 1, Math.max(0, x + t)) : Math.min(h - 1, Math.max(0, y + t)) * w + x;
+          v += from[at] * k[t + r];
+        }
+        to[y * w + x] = v / sum;
+      }
+    return to;
+  };
+  return pass(pass(src, true), false);
+}
+
+/**
+ * Night dither: triangular-PDF luma micro-grain that breaks up the 8-bit bands
+ * a platform's encoder carves into dark skies. Only smooth shadows get it:
+ * it fades out by the midtones, over texture, and in true black.
+ */
+export function nightDither(img: ImageData, amount = 0.015): ImageData {
+  const { width: w, height: h, data: s } = img;
+  const out = new Uint8ClampedArray(s);
+  const luma = (x: number, y: number) => {
+    const i = ((y < h ? y : Math.max(0, y - 4)) * w + (x < w ? x : Math.max(0, x - 4))) * 4; // mirror at the far edges
+    return 0.2126 * s[i] + 0.7152 * s[i + 1] + 0.0722 * s[i + 2];
+  };
+  const fade = (v: number, from: number, to: number) => {
+    const t = Math.min(1, Math.max(0, (v - from) / (to - from)));
+    return 1 - t * t * (3 - 2 * t);
+  };
+  // Seeded (mulberry32), so the same export gives the same bytes.
+  let seed = 0x4b524f4d;
+  const rand = () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const l = luma(x, y);
+      const noise = rand() - rand(); // triangular, −1..1
+      const shadow = fade(l / 255, 0.22, 0.5) * (1 - fade(l / 255, 0.004, 0.03));
+      if (shadow === 0) continue;
+      const texture = Math.max(Math.abs(luma(x + 2, y) - l), Math.abs(luma(x, y + 2) - l));
+      const d = noise * amount * 255 * shadow * fade(texture, 4, 16);
+      const i = (y * w + x) * 4;
+      for (let c = 0; c < 3; c++) out[i + c] = Math.round(s[i + c] + d);
+    }
   return new ImageData(out, w, h);
 }
 

@@ -9,6 +9,8 @@ import { activeItem, store, useStudio } from "./store";
 import { IconSwap } from "./motion/IconSwap";
 import { ShimmerText } from "./motion/ShimmerText";
 import { APP_VERSION } from "./ChangelogModal";
+import { videoPlanFor } from "./actions";
+import { useMtCore } from "./ExportAdvisor";
 
 export function useThemeSwitch() {
   const { resolvedTheme, setTheme } = useTheme();
@@ -29,6 +31,9 @@ export function TopBar() {
   const bridgeLive = useStudio((s) => s.bridge.status === "online" && (!!s.bridge.device || Object.keys(s.bridge.incoming).length > 0));
   const watching = useStudio((s) => s.watch.active);
   const { dark, toggle } = useThemeSwitch();
+  const delivery = useStudio((s) => s.delivery);
+  const mt = useMtCore();
+  const hdrOut = item?.kind === "video" && videoPlanFor(delivery, item, mt).output === "hlg";
 
   return (
     <header className="flex h-12 shrink-0 items-center gap-3 border-b border-hairline bg-panel px-3 md:px-4">
@@ -57,7 +62,7 @@ export function TopBar() {
             <span className="absolute inline-flex size-full animate-ping rounded-full bg-accent-gold opacity-50" />
             <span className="relative inline-flex size-1.5 rounded-full bg-accent-gold" />
           </span>
-          <ShimmerText className="font-mono text-[10px] font-medium tracking-[0.14em]">PRO ENGINE // sRGB LOCKED</ShimmerText>
+          <ShimmerText className="font-mono text-[10px] font-medium tracking-[0.14em]">{hdrOut ? "PRO ENGINE // HDR HLG OUT" : "PRO ENGINE // sRGB LOCKED"}</ShimmerText>
         </span>
         <Tooltip>
           <TooltipTrigger asChild>

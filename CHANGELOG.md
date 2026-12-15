@@ -5,6 +5,34 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) · Versioning: 
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-15
+
+### Added
+- **10-bit HDR video export**: HLG and PQ clips stay HDR as HEVC Main10 (`hvc1`, BT.2020, HLG), with your grade applied. / *Gerçek 10-bit HDR video dışa aktarma.*
+  - New profiles: **TikTok 4K 60fps HDR Master** (2160×3840) and **IG Reels 2K / 1080p 60fps HDR**. / *TikTok ve Reels için HDR profilleri.*
+  - Choose **Preserve HDR** or **Tone-map to SDR**. SDR clips are never relabelled as HDR. / *HDR koru veya SDR'ye dönüştür.*
+  - Runs on a multi-threaded ffmpeg.wasm core, which also makes H.264 exports about three times faster.
+- **Story Video for music**: turns a photo into a 6-second 1080×1920, 60 fps MP4, static or with a gentle 3 % zoom. / *Müzikli hikâyeler için fotoğraftan 60 fps video.*
+- `[BETA]` **iPhone HDR Gain Map Preserver**: graded JPEGs keep the original's HDR highlights (HEIC, iPhone JPEG, Ultra HDR). / *iPhone HDR parlaklık haritası korunur.*
+- **Pro encoding tricks**: output sharpening (0.6 px, 18 %), anti-banding night dither (1.5 %), and a strict 60 fps + GOP 60 + 320 kb/s 48 kHz lock. / *Profesyonel kodlama seçenekleri.*
+- **Send to iPhone (QR)** on the export summary: scan to save the export on your phone, no cable. / *Dışa aktarılan dosyayı QR ile iPhone'a gönder.*
+- **Pairing without a shared Wi-Fi**: direct WebRTC transfer between phone and PC, SHA-256 verified. Used automatically when the LAN bridge isn't available. / *Aynı ağ olmadan doğrudan eşleşme.*
+- **One-click start on Windows**: `Start-KROMA.bat`, a windowless `Start-KROMA.vbs`, and a desktop shortcut script. / *Tek tıkla başlatma ve masaüstü kısayolu.*
+- **Static build for GitHub Pages** (`STATIC_EXPORT=true`) with a deploy workflow. / *GitHub Pages için statik sürüm.*
+- `[WIP]` **Indoor Cast Fix**: neutralises yellow and orange indoor light. / *İç mekân sarı ışık düzeltme.*
+- `[WIP]` **Neon & Stage Light Tamer**: calms clipped blue, purple and red LED light. / *Neon ve sahne ışığı yumuşatma.*
+
+### Changed
+- The "Output sharpening" toggle now uses a finer, luminance-only kernel and applies to video too.
+- The video preview pauses during export, so encoding gets the CPU.
+
+### Fixed
+- HDR clips exported as SDR are tone-mapped; they used to come out flat and washed out. / *HDR → SDR renkleri düzeltildi.*
+- Portrait iPhone clips stored sideways no longer go through the blurred-background fill.
+- The carousel ignores Labs tools that are switched off, like every other export.
+- Auto-Horizon measures small tilts correctly on sharp 12 MP photos. / *Otomatik ufuk küçük eğimleri doğru ölçüyor.*
+- Gold text is readable in the light theme.
+
 ## [1.2.0] - 2026-12-15
 
 ### Fixed

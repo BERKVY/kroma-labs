@@ -11,10 +11,16 @@ shadcn/ui (radix) · WebGL2 · ffmpeg.wasm · jsquash.
   peer (`x-kroma-remote`) so token/file endpoints stay loopback-only.
 - `npm run build && npm start` — production through the same server.
 - `npm run dev:next` — plain `next dev` (bridge endpoints answer 503).
+- `STATIC_EXPORT=true npm run build` — GitHub Pages flavour in `/out`: no API routes
+  (`pageExtensions` skips `route.ts`), base path `/kroma-labs`. Never hard-code "/…" asset URLs;
+  use `asset()` / `IS_STATIC` from `src/lib/runtime.ts`.
+- `Start-KROMA.bat` / `.vbs` → `scripts/launch.mjs` (own build dir `.next-app`, `KROMA_DIST_DIR`).
 
 ## Checks before every commit
 
-`npm run typecheck` · `npm run lint` · `npm run build` — all must pass with zero errors.
+`npm run typecheck` · `npm run lint` · `npm run build` — all must pass with zero errors,
+and so must the static build. `npm test` runs the engine unit tests, `npm run test:e2e` the
+Chrome suite (installed Google Chrome through playwright-core).
 
 ## Versioning & release discipline (SemVer + Keep a Changelog)
 
@@ -64,7 +70,8 @@ creator tools** behind a `WIP` tag:
   (`persistence.ts`, IndexedDB), carousel (`carousel.ts`), mockup, changelog.
 - `src/server/bridge.ts` + `src/app/api/bridge/*` — LAN bridge (token,
   chunked upload, SSE, file hand-off). Temp files live in `.kroma/` (gitignored).
-- `src/app/drop` — phone upload PWA.
+- `src/app/drop` — phone upload PWA; `src/app/get` — phone side of "Send to iPhone (QR)".
+- `src/lib/p2p/*` — WebRTC transfer (PeerJS signalling), used when LAN isn't reachable.
 - `chrome-extension/` — MV3 "KROMA // Pro Upload" for instagram.com.
 
 ## Conventions
@@ -75,5 +82,10 @@ creator tools** behind a `WIP` tag:
   `webglcontextrestored`); `setSource()` verifies the upload and returns false on failure;
   never call `WEBGL_lose_context.loseContext()` on a canvas React may re-use.
 - Dev-only test handle: `window.__kroma = { store, getEngine }` (stripped in production).
+- ffmpeg.wasm: libx265 stalls in the single-threaded core and deadlocks in the multi-threaded one
+  if more than 32 threads are requested. Always go through `threadBudget()` (`ffmpegCore.ts`).
+  `scripts/copy-ffmpeg-core.mjs` patches the MT core's heap from 1 GB to 2 GB (4K 10-bit needs it).
+- The wizard and the export must share `videoPlanFor()`; never describe an encode it won't run.
+- P2P: no contact with the PeerJS broker before the user picks P2P. Secrets live in the URL fragment.
 - Bridge security: phone endpoints need the session token; desktop endpoints
   (`info`, `events`, `file`) require a loopback peer + sane Host header (DNS-rebinding guard).

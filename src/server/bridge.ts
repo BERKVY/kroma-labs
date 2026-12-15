@@ -4,6 +4,7 @@
  *  phone  ──POST /api/bridge/upload (chunked, token)──▶  .kroma/incoming/<id>.part
  *  desktop ◀──SSE /api/bridge/events (loopback)── "progress" / "file"
  *  desktop ──GET /api/bridge/file/<id> (loopback)──▶ original bytes → WebGL workspace
+ *  desktop ──POST /api/bridge/share (loopback)──▶ .kroma/outbox/<id> ──GET share/<id>/file──▶ phone
  *
  * Bytes are never transcoded: chunks are appended verbatim and served back
  * verbatim. State lives on globalThis so it survives dev HMR.
@@ -12,6 +13,8 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Readable, Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 
 /** Phone → server chunk size (kept under any proxy body limits). */
 export const CHUNK_BYTES = 4 * 1024 * 1024;
@@ -19,6 +22,7 @@ export const MAX_FILE_BYTES = 4 * 1024 * 1024 * 1024;
 export const ALLOWED_EXT = /\.(jpe?g|png|heic|heif|dng|webp|avif|tiff?|mov|mp4|m4v)$/i;
 const UPLOAD_TTL_MS = 60 * 60 * 1000;
 const READY_TTL_MS = 24 * 60 * 60 * 1000;
+const SHARE_TTL_MS = 6 * 60 * 60 * 1000;
 
 export type BridgeEvent =
   | { type: "hello"; device: string }
@@ -50,11 +54,14 @@ interface BridgeState {
   token: string;
   uploads: Map<string, Upload>;
   ready: Map<string, ReadyFile>;
+  /** Desktop → phone: exports offered through "Send to iPhone (QR)". */
+  shares: Map<string, ReadyFile>;
   listeners: Set<(e: BridgeEvent) => void>;
 }
 
 const ROOT = path.join(process.cwd(), ".kroma");
 const INCOMING = path.join(ROOT, "incoming");
+const OUTBOX = path.join(ROOT, "outbox");
 const TOKEN_FILE = path.join(ROOT, "bridge.json");
 
 function loadToken(): string {
@@ -79,7 +86,10 @@ const g = globalThis as typeof globalThis & { __kromaBridge?: BridgeState };
 export function bridge(): BridgeState {
   if (!g.__kromaBridge) {
     fs.mkdirSync(INCOMING, { recursive: true });
-    g.__kromaBridge = { token: loadToken(), uploads: new Map(), ready: new Map(), listeners: new Set() };
+    // Shares don't outlive the process that issued their ids: clear leftovers.
+    fs.rmSync(OUTBOX, { recursive: true, force: true });
+    fs.mkdirSync(OUTBOX, { recursive: true });
+    g.__kromaBridge = { token: loadToken(), uploads: new Map(), ready: new Map(), shares: new Map(), listeners: new Set() };
   }
   return g.__kromaBridge;
 }
@@ -201,6 +211,7 @@ function sweep() {
       b.ready.delete(id);
     }
   }
+  for (const [id, f] of b.shares) if (now - f.at > SHARE_TTL_MS) removeShare(id);
 }
 
 export class BridgeError extends Error {
@@ -283,6 +294,64 @@ export function removeReady(id: string) {
   bridge().ready.delete(id);
   fs.rm(f.path, { force: true }, () => 0);
   return true;
+}
+
+// -------------------------------------------- shares (desktop → phone) --
+/**
+ * The 128-bit id is the capability: whoever scanned the QR can fetch this one
+ * file, nothing else. It never grants upload rights or access to other files.
+ */
+export async function createShare(name: string, mime: string, body: ReadableStream<Uint8Array>): Promise<ReadyFile> {
+  sweep();
+  if (!ALLOWED_EXT.test(name)) throw new BridgeError("File type not allowed", 415);
+  const id = randomBytes(16).toString("hex");
+  const file = path.join(OUTBOX, id);
+  let size = 0;
+  const limit = new Transform({
+    transform(chunk: Buffer, _enc, cb) {
+      size += chunk.byteLength;
+      cb(size > MAX_FILE_BYTES ? new BridgeError("File too large", 413) : null, chunk);
+    },
+  });
+  try {
+    await pipeline(Readable.fromWeb(body as never), limit, fs.createWriteStream(file));
+    if (!size) throw new BridgeError("Empty file", 400);
+  } catch (err) {
+    fs.rm(file, { force: true }, () => 0);
+    throw err;
+  }
+  const share: ReadyFile = { id, name, mime, size, path: file, at: Date.now() };
+  bridge().shares.set(id, share);
+  return share;
+}
+
+export function getShare(id: string): ReadyFile | undefined {
+  sweep();
+  return /^[a-f0-9]{32}$/.test(id) ? bridge().shares.get(id) : undefined;
+}
+
+export function removeShare(id: string): boolean {
+  const f = bridge().shares.get(id);
+  if (!f) return false;
+  bridge().shares.delete(id);
+  fs.rm(f.path, { force: true }, () => 0);
+  return true;
+}
+
+/** Phone side of a share: the id authorises, so only the Host needs checking. */
+export function shareGuard(req: Request): Response | null {
+  if (!customServer()) return json({ error: "Bridge offline" }, 503);
+  if (!hostOk(req)) return json({ error: "Forbidden" }, 403);
+  return null;
+}
+
+/** Single-range parser (`bytes=a-b`, `a-`, `-n`). null = no/ignored header, "bad" = 416. */
+export function parseRange(header: string | null, size: number): { start: number; end: number } | null | "bad" {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(header ?? "");
+  if (!m || (!m[1] && !m[2])) return null;
+  const start = m[1] ? Number(m[1]) : Math.max(0, size - Number(m[2]));
+  const end = m[1] && m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
+  return start > end || start >= size ? "bad" : { start, end };
 }
 
 export const json = (data: unknown, status = 200) =>

@@ -57,6 +57,8 @@ export interface GradeParams {
   straighten: number; // -20..20 degrees, auto crop-to-fill
   skinSmooth: number; // 0..100 — strength of the painted skin-smooth mask (R)
   heal: number; // 0..100 — strength of the painted spot-heal mask (G)
+  castFix: number; // 0..100 — neutralise the measured light cast
+  neonTame: number; // 0..100 — compress clipped, saturated LED light
 }
 
 export const IDENTITY_CURVE: CurvePoint[] = [
@@ -107,6 +109,8 @@ export const defaultParams = (): GradeParams => ({
   straighten: 0,
   skinSmooth: 50,
   heal: 100,
+  castFix: 0,
+  neonTame: 0,
 });
 
 /** Labs feature → the params it owns (reset these when a feature is toggled off). */
@@ -116,6 +120,9 @@ export const LAB_PARAM_KEYS = {
   denoise: ["denoise"],
   skinBrush: ["skinSmooth", "heal"],
   horizon: ["straighten"],
+  castFix: ["castFix"],
+  neonTame: ["neonTame"],
+  gainMap: [], // export-only: no grade params
 } as const satisfies Record<string, readonly (keyof GradeParams)[]>;
 
 export type LabFeature = keyof typeof LAB_PARAM_KEYS;
@@ -182,6 +189,9 @@ export const LAB_SLIDERS: Record<LabFeature, SliderSpec[]> = {
     { key: "heal", label: "Spot Heal", min: 0, max: 100, step: 1 },
   ],
   horizon: [{ key: "straighten", label: "Straighten", min: -20, max: 20, step: 0.1, fmt: deg }],
+  castFix: [{ key: "castFix", label: "Cast Fix", min: 0, max: 100, step: 1 }],
+  neonTame: [{ key: "neonTame", label: "Neon Tamer", min: 0, max: 100, step: 1 }],
+  gainMap: [],
 };
 
 /** Deep clone that tolerates partial preset payloads (e.g. imported JSON). */

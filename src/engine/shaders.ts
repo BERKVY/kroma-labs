@@ -57,6 +57,8 @@ uniform float u_vignette, u_grain, u_grainSize;
 // Labs
 uniform float u_polish;     // 0..1 Magic Polish strength
 uniform vec4 u_polishK;     // content-aware gains: x highlight shoulder, y shadow toe, z vibrance, w micro-contrast
+uniform vec3 u_castGain;    // linear-light gains that neutralise the measured cast (1,1,1 = off)
+uniform float u_neon;       // 0..1 Neon Tamer strength
 uniform float u_halation;   // 0..1
 uniform float u_halThr;     // 0..1 bright-pass threshold (core protection)
 uniform int u_straighten;   // 1 when a non-zero rotation is active
@@ -228,7 +230,23 @@ vec3 polishStage(vec3 p) {
   return mix(vec3(L2), p, 1.0 + v);
 }
 
+// Neon Tamer (point-wise): LED light clips one or two channels, which wipes
+// out all structure. Pull bright, near-pure colours toward their own brightness;
+// orange-ish hues (skin, tungsten) and anything less saturated stay untouched.
+vec3 neonStage(vec3 p) {
+  if (u_neon <= 0.0) return p;
+  vec3 q = clamp(p, 0.0, 1.0);
+  float mx = max(q.r, max(q.g, q.b));
+  float sat = (mx - min(q.r, min(q.g, q.b))) / max(mx, 1e-4);
+  float hueDeg = rgb2hsl(q).x * 360.0;
+  float warm = smoothstep(10.0, 20.0, hueDeg) * (1.0 - smoothstep(60.0, 75.0, hueDeg));
+  float t = u_neon * smoothstep(0.5, 0.95, sat) * smoothstep(0.4, 0.9, mx) * (1.0 - warm);
+  return mix(p, vec3(mix(luma(q), mx, 0.4)), 0.55 * t);
+}
+
 vec3 colorStage(vec3 c) {
+  if (u_castGain != vec3(1.0)) c = toSrgb(toLinear(c) * u_castGain);
+  c = neonStage(c);
   c = polishStage(c);
   // Linear-light exposure & white balance.
   vec3 lin = toLinear(c) * exp2(u_exposure);

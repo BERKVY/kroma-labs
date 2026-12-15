@@ -10,6 +10,7 @@ import type { FillMode } from "@/engine/canvasFill";
 import type { OutputFormat, PlatformId, SearchStep } from "@/engine/smartCompressor";
 import type { LabsState } from "./labs";
 import { DEFAULT_OVERRIDE, type DeliveryOverride, type Philosophy } from "@/engine/deliveryProfiles";
+import type { VideoMeta } from "@/engine/mp4Probe";
 
 export interface MediaItem {
   id: string;
@@ -24,6 +25,10 @@ export interface MediaItem {
   telemetry?: Telemetry;
   decoder?: string;
   duration?: number;
+  /** Container facts read straight from the MP4/MOV boxes (HDR transfer, bit depth, fps…). */
+  video?: VideoMeta;
+  /** The original carries an HDR gain map (iPhone / Ultra HDR photo). */
+  hasGainMap?: boolean;
   error?: string;
   source?: HTMLCanvasElement | HTMLVideoElement;
   params: GradeParams;
@@ -63,6 +68,10 @@ export interface ExportResult {
   elapsedMs: number;
   mode: string;
   notes: string[];
+  /** Set when the file carries real HDR: 10-bit HLG video or a gain-map JPEG. */
+  hdr?: "hlg" | "gainmap";
+  /** Still → 60 fps music-story MP4. */
+  story?: boolean;
 }
 
 export interface BridgeState {
@@ -126,6 +135,14 @@ export interface StudioState {
     pngBypass: boolean;
     /** User chose "Keep 4K" on the Instagram advisory. */
     igKeep4k: boolean;
+    /** HDR sources: keep 10-bit HLG, or tone-map to SDR BT.709. */
+    hdr: "preserve" | "sdr";
+    /** Anti-banding night dither: 1.5 % shadow-weighted micro-grain. */
+    dither: boolean;
+    /** Strict CFR 60 fps + GOP 60 + AAC 320 kb/s 48 kHz. */
+    cfrLock: boolean;
+    /** Music Story: slow push-in over 6 s, in percent. */
+    storyMotion: 0 | 3;
   };
   job: {
     status: "idle" | "working" | "done" | "error";
@@ -149,6 +166,8 @@ export interface StudioState {
   selectedIds: string[];
   hubOpen: boolean;
   changelogOpen: boolean;
+  /** "Send to iPhone (QR)" dialog: the export being shared. */
+  sendToPhone: ExportResult | null;
   carouselOpen: boolean;
   mockup: { mode: MockupMode; bg: "dark" | "light" };
   bridge: BridgeState;
@@ -190,6 +209,10 @@ const initial: StudioState = {
     override: { ...DEFAULT_OVERRIDE },
     pngBypass: false,
     igKeep4k: false,
+    hdr: "preserve",
+    dither: false,
+    cfrLock: true,
+    storyMotion: 3,
   },
   job: { status: "idle", label: "", progress: 0, steps: [], batch: null },
   lastExport: null,
@@ -205,6 +228,7 @@ const initial: StudioState = {
   selectedIds: [],
   hubOpen: false,
   changelogOpen: false,
+  sendToPhone: null,
   carouselOpen: false,
   mockup: { mode: "off", bg: "dark" },
   bridge: { status: "connecting", device: null, incoming: {}, received: 0 },
