@@ -17,6 +17,7 @@ import { useStudio, store, type ControlTab } from "./store";
 import { SliderRow } from "./SliderRow";
 import { HslMixer } from "./HslMixer";
 import { ToneCurve } from "./ToneCurve";
+import { LabsTools, MagicPolish } from "./LabsPanel";
 
 const GRADIENTS: Partial<Record<keyof GradeParams, string>> = {
   temperature: "linear-gradient(90deg, #3b82f6, #a1a1aa 50%, #f59e0b)",
@@ -64,6 +65,8 @@ export function ControlPanel({ compact = false }: { compact?: boolean }) {
   const lutMix = useStudio((s) => s.params.lutMix);
 
   return (
+    <div className="flex flex-col gap-4">
+    <MagicPolish />
     <Tabs value={tab} onValueChange={(v) => store.set({ tab: v as ControlTab })} className="flex flex-col gap-3">
       <TabsList className="grid h-8 w-full grid-cols-5">
         <TabsTrigger value="light" className="text-[11px]">Light</TabsTrigger>
@@ -122,5 +125,8 @@ export function ControlPanel({ compact = false }: { compact?: boolean }) {
         <Group title="Optics & Film" specs={OPTICS_SLIDERS} />
       </TabsContent>
     </Tabs>
+    <Separator />
+    <LabsTools />
+    </div>
   );
 }

@@ -48,6 +48,15 @@ export interface GradeParams {
   vignette: number; // -100..100
   grain: number; // 0..100
   grainSize: number; // 1..100
+  // Labs
+  polish: number; // 0..100 — Magic Polish (content-aware one-knob enhance)
+  halation: number; // 0..100 — CineStill-style halation + bloom intensity
+  halationThreshold: number; // 0..100 — bright-pass luma threshold
+  halationRadius: number; // 0..100 — glow spread (relative to image size)
+  denoise: number; // 0..100 — night / low-light denoise
+  straighten: number; // -20..20 degrees, auto crop-to-fill
+  skinSmooth: number; // 0..100 — strength of the painted skin-smooth mask (R)
+  heal: number; // 0..100 — strength of the painted spot-heal mask (G)
 }
 
 export const IDENTITY_CURVE: CurvePoint[] = [
@@ -90,7 +99,26 @@ export const defaultParams = (): GradeParams => ({
   vignette: 0,
   grain: 0,
   grainSize: 25,
+  polish: 0,
+  halation: 0,
+  halationThreshold: 72,
+  halationRadius: 40,
+  denoise: 0,
+  straighten: 0,
+  skinSmooth: 50,
+  heal: 100,
 });
+
+/** Labs feature → the params it owns (reset these when a feature is toggled off). */
+export const LAB_PARAM_KEYS = {
+  magicPolish: ["polish"],
+  halation: ["halation", "halationThreshold", "halationRadius"],
+  denoise: ["denoise"],
+  skinBrush: ["skinSmooth", "heal"],
+  horizon: ["straighten"],
+} as const satisfies Record<string, readonly (keyof GradeParams)[]>;
+
+export type LabFeature = keyof typeof LAB_PARAM_KEYS;
 
 export type ScalarKey = {
   [K in keyof GradeParams]: GradeParams[K] extends number ? K : never;
@@ -138,6 +166,23 @@ export const OPTICS_SLIDERS: SliderSpec[] = [
   { key: "grain", label: "Film Grain", min: 0, max: 100, step: 1 },
   { key: "grainSize", label: "Grain Size", min: 1, max: 100, step: 1 },
 ];
+
+const deg = (v: number) => `${v > 0 ? "+" : ""}${v.toFixed(1)}°`;
+
+export const LAB_SLIDERS: Record<LabFeature, SliderSpec[]> = {
+  magicPolish: [{ key: "polish", label: "Magic Polish", min: 0, max: 100, step: 1 }],
+  halation: [
+    { key: "halation", label: "Halation", min: 0, max: 100, step: 1 },
+    { key: "halationThreshold", label: "Threshold", min: 0, max: 100, step: 1 },
+    { key: "halationRadius", label: "Radius", min: 0, max: 100, step: 1 },
+  ],
+  denoise: [{ key: "denoise", label: "Night Denoise", min: 0, max: 100, step: 1 }],
+  skinBrush: [
+    { key: "skinSmooth", label: "Skin Smooth", min: 0, max: 100, step: 1 },
+    { key: "heal", label: "Spot Heal", min: 0, max: 100, step: 1 },
+  ],
+  horizon: [{ key: "straighten", label: "Straighten", min: -20, max: 20, step: 0.1, fmt: deg }],
+};
 
 /** Deep clone that tolerates partial preset payloads (e.g. imported JSON). */
 export function mergeParams(partial: Partial<GradeParams> | undefined): GradeParams {

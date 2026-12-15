@@ -34,11 +34,31 @@ Every feature batch ends with a release. Never hand-edit the version.
 The studio header shows `vX.Y.Z` (from `package.json` via `NEXT_PUBLIC_APP_VERSION`);
 clicking it opens the changelog modal, which renders `CHANGELOG.md` at build time.
 
+## Creator tools cadence — 🧪 KROMA LABS (every release)
+
+Every release (minor or major) must also brainstorm and ship **2–3 new everyday
+creator tools** behind a `WIP` tag:
+
+1. Mine real complaints first (r/Instagram, r/TikTok, r/Lightroom, r/iPhoneography,
+   creator forums): washed-out HDR/P3 uploads, noisy night shots, crooked or cropped
+   compositions, tedious per-platform edits… Put the complaint in the feature's `pain`.
+2. Register each tool in `src/config/featureFlags.ts` (`stage: "wip"`,
+   `defaultEnabled: false`, `since: "<version>"`) and gate its params via
+   `LAB_PARAM_KEYS` (`src/engine/params.ts`) so a disabled tool is an exact no-op in
+   preview *and* export (`gateParams`).
+3. Lifecycle: `wip` (cyan) → `beta` (amber) → `core` (no tag). Users can "Promote to
+   Core" locally (localStorage `kroma.labs.v1`); shipping a promotion = change `stage`.
+4. Every Labs tool needs an E2E check (enable → effect visible → disable → neutral).
+
 ## Layout
 
 - `src/engine/*` — framework-free pipeline: WebGL2 grading (`webglPipeline.ts`,
   `shaders.ts` incl. P3→sRGB gamut pass), DNG LinearRaw decode (`dngRaw.ts` in
   `dng.worker.ts`), codecs/optimizer worker, ffmpeg video, EXIF, SSIM.
+- `src/config/featureFlags.ts` — Labs feature registry (stage, defaults, pain point).
+- `src/engine/deliveryProfiles.ts` — HandBrake-style per-platform profiles (Sweet Spot /
+  Max Ceiling), photo + ffmpeg video plans, IG 4K advisory.
+- `src/engine/fallback2d.ts` — 2D canvas renderer used while WebGL is lost/blocked.
 - `src/components/studio/*` — UI + external store (`store.ts`, `actions.ts`),
   ingest (`bridgeClient.ts`, `folderWatch.ts`, `DeviceHub.tsx`), auto-save
   (`persistence.ts`, IndexedDB), carousel (`carousel.ts`), mockup, changelog.
@@ -51,5 +71,9 @@ clicking it opens the changelog modal, which renders `CHANGELOG.md` at build tim
 
 - Motion: spring `{ stiffness: 420, damping: 32 }` (`motion/spring.ts`).
 - Engine state lives outside React; selectors passed to `useStudio` must return stable refs.
+- GPU robustness: every GL object is created in `GradingEngine.init()` (re-run on
+  `webglcontextrestored`); `setSource()` verifies the upload and returns false on failure;
+  never call `WEBGL_lose_context.loseContext()` on a canvas React may re-use.
+- Dev-only test handle: `window.__kroma = { store, getEngine }` (stripped in production).
 - Bridge security: phone endpoints need the session token; desktop endpoints
   (`info`, `events`, `file`) require a loopback peer + sane Host header (DNS-rebinding guard).

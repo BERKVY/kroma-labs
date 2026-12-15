@@ -19,6 +19,7 @@ import { MobileDock } from "./MobileDock";
 import { IgDeliveryModal } from "./IgDeliveryModal";
 import { Confetti } from "./motion/Confetti";
 import { DeviceHub } from "./DeviceHub";
+import { LabsDrawer } from "./LabsPanel";
 import { ChangelogModal } from "./ChangelogModal";
 import { CarouselDialog } from "./CarouselDialog";
 import { connectBridge } from "./bridgeClient";
@@ -189,6 +190,7 @@ export function Studio({ changelog }: { changelog: string }) {
 
       <IgDeliveryModal />
       <DeviceHub />
+      <LabsDrawer />
       <CarouselDialog />
       <ChangelogModal markdown={changelog} />
       <Confetti pulse={confetti} />

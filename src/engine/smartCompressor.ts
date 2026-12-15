@@ -10,7 +10,7 @@
  * `compress.worker.ts` and in unit contexts alike.
  */
 
-export type PlatformId = "ig-story" | "ig-portrait" | "ig-square" | "ig-reels" | "x";
+export type PlatformId = "ig-story" | "ig-portrait" | "ig-square" | "ig-reels" | "tiktok" | "x";
 
 export interface PlatformSpec {
   id: PlatformId;
@@ -23,7 +23,7 @@ export interface PlatformSpec {
   fitWidth?: number;
   aspectLabel: string;
   maxBytes: number;
-  safeZone: "story" | "reels" | null;
+  safeZone: "story" | "reels" | "tiktok" | null;
   supportsVideo: boolean;
 }
 
@@ -71,6 +71,16 @@ export const PLATFORMS: PlatformSpec[] = [
     supportsVideo: true,
   },
   {
+    id: "tiktok",
+    label: "TikTok",
+    short: "TikTok",
+    frame: { w: 1080, h: 1920 },
+    aspectLabel: "9:16 · 1080×1920",
+    maxBytes: 8 * MB,
+    safeZone: "tiktok",
+    supportsVideo: true,
+  },
+  {
     id: "x",
     label: "X / Twitter",
     short: "X",
@@ -88,7 +98,7 @@ export const platformById = (id: PlatformId) => PLATFORMS.find((p) => p.id === i
 /** Aspect lock off → keep the photo's own aspect at the platform's delivery width. */
 export function resolvePlatform(id: PlatformId, aspectLock: boolean): PlatformSpec {
   const p = platformById(id);
-  if (aspectLock || !p.frame || p.id === "ig-story" || p.id === "ig-reels") return p;
+  if (aspectLock || !p.frame || p.id === "ig-story" || p.id === "ig-reels" || p.id === "tiktok") return p;
   return { ...p, frame: null, fitWidth: p.frame.w, aspectLabel: `Native aspect · ${p.frame.w}px wide` };
 }
 

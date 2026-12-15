@@ -8,6 +8,8 @@ import { defaultParams, type GradeParams } from "@/engine/params";
 import { BUILT_IN_PRESETS, type Preset } from "@/engine/presets";
 import type { FillMode } from "@/engine/canvasFill";
 import type { OutputFormat, PlatformId, SearchStep } from "@/engine/smartCompressor";
+import type { LabsState } from "./labs";
+import { DEFAULT_OVERRIDE, type DeliveryOverride, type Philosophy } from "@/engine/deliveryProfiles";
 
 export interface MediaItem {
   id: string;
@@ -48,7 +50,7 @@ export interface ExportResult {
   originalBytes: number;
   width: number;
   height: number;
-  format: OutputFormat | "mp4";
+  format: OutputFormat | "mp4" | "png";
   quality: number;
   ssim: number | null;
   steps: SearchStep[];
@@ -102,6 +104,8 @@ export interface StudioState {
     altHeld: boolean;
     safeZone: boolean;
     grid: boolean;
+    /** Composition overlay when `grid` is on. */
+    gridMode: "thirds" | "golden";
   };
   delivery: {
     platformId: PlatformId;
@@ -115,6 +119,13 @@ export interface StudioState {
     targetMB: string;
     fileName: string;
     aspectLock: boolean;
+    /** HandBrake-style advisor: philosophy + manual override. */
+    philosophy: Philosophy;
+    override: DeliveryOverride;
+    /** [BETA] X: export a lossless PNG with one 99.6%-opaque pixel. */
+    pngBypass: boolean;
+    /** User chose "Keep 4K" on the Instagram advisory. */
+    igKeep4k: boolean;
   };
   job: {
     status: "idle" | "working" | "done" | "error";
@@ -131,6 +142,10 @@ export interface StudioState {
   invalidPulse: number;
   confettiPulse: number;
   engineError: string | null;
+  /** GPU pipeline health: "restoring" after a context loss, "fallback" = 2D renderer active. */
+  gpu: "ok" | "restoring" | "fallback";
+  /** Bumped after every successful source upload / context restore (drives thumbs + histogram). */
+  renderEpoch: number;
   selectedIds: string[];
   hubOpen: boolean;
   changelogOpen: boolean;
@@ -140,6 +155,13 @@ export interface StudioState {
   watch: WatchState;
   zipBatch: boolean;
   restored: boolean;
+  /** 🧪 Labs: per-user flags (localStorage) + drawer. */
+  labs: LabsState;
+  labsOpen: boolean;
+  /** [WIP] Spot Heal / Skin Smooth brush. size = fraction of the long edge. */
+  brush: { mode: "off" | "smooth" | "heal" | "erase"; size: number };
+  /** Bumped when a brush mask changes (engine re-upload). */
+  brushEpoch: number;
 }
 
 const initial: StudioState = {
@@ -151,7 +173,7 @@ const initial: StudioState = {
   presets: BUILT_IN_PRESETS,
   favorites: [],
   tab: "light",
-  view: { split: null, zoom: 1, panX: 0, panY: 0, peek: false, altHeld: false, safeZone: false, grid: false },
+  view: { split: null, zoom: 1, panX: 0, panY: 0, peek: false, altHeld: false, safeZone: false, grid: false, gridMode: "thirds" },
   delivery: {
     platformId: "ig-portrait",
     fillMode: "ambient",
@@ -164,6 +186,10 @@ const initial: StudioState = {
     targetMB: "",
     fileName: "",
     aspectLock: true,
+    philosophy: "sweet",
+    override: { ...DEFAULT_OVERRIDE },
+    pngBypass: false,
+    igKeep4k: false,
   },
   job: { status: "idle", label: "", progress: 0, steps: [], batch: null },
   lastExport: null,
@@ -174,6 +200,8 @@ const initial: StudioState = {
   invalidPulse: 0,
   confettiPulse: 0,
   engineError: null,
+  gpu: "ok",
+  renderEpoch: 0,
   selectedIds: [],
   hubOpen: false,
   changelogOpen: false,
@@ -183,6 +211,10 @@ const initial: StudioState = {
   watch: { name: null, active: false, files: 0, imported: 0, lastScan: null, error: null, canResume: false },
   zipBatch: true,
   restored: false,
+  labs: { enabled: {}, promoted: {} },
+  labsOpen: false,
+  brush: { mode: "off", size: 0.03 },
+  brushEpoch: 0,
 };
 
 let state: StudioState = initial;
@@ -214,6 +246,10 @@ export function useStudio<T>(selector: (s: StudioState) => T): T {
 let engine: GradingEngine | null = null;
 export const setEngine = (e: GradingEngine | null) => {
   engine = e;
+  // Dev-only test handle (tree-shaken from production builds).
+  if (process.env.NODE_ENV !== "production" && typeof window !== "undefined") {
+    (window as unknown as { __kroma?: unknown }).__kroma = { store, getEngine: () => engine };
+  }
 };
 export const getEngine = () => engine;
 

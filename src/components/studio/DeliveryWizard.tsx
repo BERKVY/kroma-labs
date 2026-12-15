@@ -14,10 +14,11 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
-import { PLATFORMS, MB, formatBytes, resolvePlatform, type PlatformId } from "@/engine/smartCompressor";
+import { PLATFORMS, MB, formatBytes, type PlatformId } from "@/engine/smartCompressor";
 import type { FillMode } from "@/engine/canvasFill";
 import { cn } from "@/lib/utils";
-import { exportActive, exportBatch, effectiveMaxBytes } from "./actions";
+import { deliveryPlatform, exportActive, exportBatch, effectiveMaxBytes } from "./actions";
+import { ExportAdvisor } from "./ExportAdvisor";
 import { activeItem, store, useStudio, type StudioState } from "./store";
 import { MorphSelect } from "./motion/MorphSelect";
 import { PlatformBadges } from "./motion/PlatformBadges";
@@ -40,7 +41,7 @@ export function DeliveryWizard({ showSummary = true }: { showSummary?: boolean }
   const d = useStudio((s) => s.delivery);
   const item = useStudio(activeItem);
   const readyCount = useStudio((s) => s.items.filter((i) => i.status === "ready").length);
-  const platform = resolvePlatform(d.platformId, d.aspectLock);
+  const platform = deliveryPlatform({ ...store.get(), delivery: d }, item);
   const maxBytes = useStudio((s) => effectiveMaxBytes(s, platform));
   const isVideo = item?.kind === "video";
   const needsFill =
@@ -64,6 +65,8 @@ export function DeliveryWizard({ showSummary = true }: { showSummary?: boolean }
         onChange={(v) => setDelivery({ platformId: v })}
         options={PLATFORMS.map((p) => ({ value: p.id, label: p.label, hint: p.aspectLabel.split(" · ")[1] ?? p.aspectLabel }))}
       />
+
+      <ExportAdvisor />
 
       <div className="grid grid-cols-[1fr_auto] items-center gap-2">
         <ToggleGroup
@@ -355,9 +358,11 @@ export function ExportSummary() {
 
 function Row({ k, v }: { k: string; v: string }) {
   return (
-    <span className="flex items-baseline justify-between gap-3 py-[2px]">
+    <span className="flex min-w-0 items-baseline justify-between gap-3 py-[2px]">
       <span className="shrink-0 text-muted-foreground">{k}</span>
-      <span className="truncate text-right">{v}</span>
+      <span className="min-w-0 truncate text-right" title={v}>
+        {v}
+      </span>
     </span>
   );
 }

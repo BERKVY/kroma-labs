@@ -231,3 +231,10 @@
 @media (prefers-reduced-motion: reduce) {
   .kroma-shimmer-text, .kroma-skeleton::after { animation: none; }
 }
+
+/* Radix ScrollArea wraps content in `display:table; min-width:100%`, which lets one
+   long unbreakable line widen a whole side panel. Panels only scroll vertically. */
+[data-radix-scroll-area-viewport] > div {
+  display: block !important;
+  min-width: 0 !important;
+}

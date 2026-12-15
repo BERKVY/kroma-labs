@@ -5,6 +5,35 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) · Versioning: 
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-15
+
+### Fixed
+- **Blank canvas on 4K iPhone photos** (e.g. a 3024×4032 Display P3 JPEG sent over Wi-Fi): the filmstrip thumb rendered but the WebGL preview, histogram and preset cards stayed empty. Root cause: when the GPU context was lost (driver reset, sleep/resume, GPU-process crash, iGPU memory pressure), the engine marked itself lost and never recovered, and `dispose()` killed the context of a `<canvas>` React could re-use. / *4K iPhone fotoğraflarında boş tuval düzeltildi.*
+  - The engine now rebuilds every GL resource on `webglcontextrestored` and re-uploads the last frame and LUT. If no restore arrives within 2.5 s, a fresh `<canvas>` is mounted (up to 3 times). / *GPU bağlamı kaybolunca otomatik kurtarma.*
+  - **2D canvas fallback renderer** keeps the frame, histogram and preset thumbs alive with an approximate grade while WebGL is lost or blocked. / *WebGL yoksa 2D yedek görüntüleyici.*
+  - Every upload is verified (GL errors, framebuffer status, texel readback) and retried on the sRGB path. P3 frames upload with `UNPACK_COLORSPACE_CONVERSION_WEBGL = NONE`. / *Doku yüklemesi doğrulanıyor.*
+  - Previews larger than `MAX_TEXTURE_SIZE` are auto-downscaled for the texture only; the decoded full-resolution pixels still feed export. / *GPU doku sınırına göre otomatik küçültme.*
+  - Explicit redraw, histogram and preset-thumb refresh after every upload (works in background tabs too), on filmstrip switch, on Wi-Fi receipt and when the tab becomes visible again. / *Yüklemeden hemen sonra yeniden çizim.*
+
+### Added
+- **HandBrake-style Export Advisor**: two philosophies per platform. / *HandBrake tarzı dışa aktarma danışmanı.*
+  - `[SWEET SPOT // ANTI-CRUSH]` (default) and `[MAX CEILING // NATIVE]`:
+    - **TikTok**: "TikTok 1080p60 High-Bitrate" / "TikTok 4K 60fps Master" (2160×3840, H.264 High@5.2, BT.709). Includes a TikTok UI safe-zone overlay and an "Allow high-quality uploads" checklist.
+    - **Instagram**: "IG Anti-Crush 1080p60 / Story" (exact 1080×1920 / 1080×1350, sRGB, ~2.2 MB photo ceiling) / "IG Force High-Res". Selecting 4K for Instagram shows a live warning with a 1-click switch back to Anti-Crush.
+    - **X**: "X Clean 2K / 1080p60" / "X 4K Photo / 1080p60 Video", plus a `[BETA]` *Lossless PNG Alpha Bypass* (1 px at 254/255 alpha, kept under 5 MB, honestly labelled as unverified since X's 2019 PNG rules).
+  - **Manual override**: resolution (Original / 4K / 1440p / 1080p), frame rate (Original / 60 / 30, never up-samples; 119.88 → 59.94 clean decimation), H.264 High (HEVC shown as "soon": libx265 stalls in the single-threaded ffmpeg.wasm core), CRF slider, exact target MB (video switches to single-pass ABR).
+  - New **TikTok** delivery surface (1080×1920).
+- **🧪 KROMA LABS (BETA / WIP)** header drawer: toggle everyday creator tools with `BETA` (amber) / `WIP` (cyan) badges and **Promote to Core (Remove Tag)**. Persisted in localStorage plus a shipped feature-flag config (`src/config/featureFlags.ts`). / *Deneysel araçlar çekmecesi.*
+- **Magic Polish**: one-click, 0–100 % auto-enhance (highlight recovery, shadow lift, skin-safe colour, micro-contrast). / *Tek tıkla otomatik iyileştirme.*
+- `[BETA]` **CineStill Halation & Optical Bloom** WebGL pass (threshold, radius, intensity). / *Film halation efekti.*
+- `[WIP]` **Spot Heal & Skin Smooth brush**: paint directly on the canvas. / *Leke giderme ve cilt yumuşatma fırçası.*
+- `[WIP]` **Night & Low-Light Denoise**: edge-preserving, at the sensor's native pixel pitch. / *Gece fotoğrafı gürültü azaltma.*
+- `[WIP]` **Auto-Horizon Leveler** with rule-of-thirds / golden-ratio overlays. / *Otomatik ufuk düzeltme.*
+
+### Changed
+- Video export is driven by the advisor plan: exact 9:16 frames for TikTok, Story and Reels; aspect-fit elsewhere; CRF with a VBV ceiling, or ABR for a target size.
+- `CLAUDE.md`: every release now ships 2–3 WIP creator tools through Labs.
+
 ## [1.1.0] - 2026-12-15
 
 ### Added

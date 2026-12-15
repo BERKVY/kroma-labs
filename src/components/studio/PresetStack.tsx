@@ -1,5 +1,6 @@
 "use client";
 
+import { fallbackThumb } from "@/engine/fallback2d";
 import { motion } from "framer-motion";
 import { Download, Ellipsis, FolderInput, Plus, RefreshCcw, Trash2, Wand2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -34,30 +35,39 @@ import { SPRING } from "./motion/spring";
 function usePresetThumbs(presets: Preset[]) {
   const item = useStudio(activeItem);
   const lutId = useStudio((s) => s.activeLutId);
+  const epoch = useStudio((s) => s.renderEpoch);
+  const gpu = useStudio((s) => s.gpu);
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
   useEffect(() => {
-    if (!item || item.status !== "ready") return;
+    if (!item || item.status !== "ready" || !item.source) return;
     const t = setTimeout(() => {
-      const engine = getEngine();
-      if (!engine?.hasSource) return;
-      const s = 168 / Math.max(engine.srcW, engine.srcH);
-      const w = Math.max(1, Math.round(engine.srcW * s));
-      const h = Math.max(1, Math.round(engine.srcH * s));
-      const c = document.createElement("canvas");
-      c.width = w;
-      c.height = h;
-      const ctx = c.getContext("2d")!;
       const out: Record<string, string> = {};
       const lutMix = store.get().params.lutMix;
-      for (const p of presets) {
-        const img = engine.renderToImageData(w, h, { params: { ...p.params, lutMix } });
-        ctx.putImageData(img, 0, 0);
-        out[p.id] = c.toDataURL("image/jpeg", 0.8);
+      const engine = getEngine();
+      if (gpu === "ok" && engine?.hasSource && !engine.lost) {
+        const s = 168 / Math.max(engine.srcW, engine.srcH);
+        const w = Math.max(1, Math.round(engine.srcW * s));
+        const h = Math.max(1, Math.round(engine.srcH * s));
+        const c = document.createElement("canvas");
+        c.width = w;
+        c.height = h;
+        const ctx = c.getContext("2d")!;
+        try {
+          for (const p of presets) {
+            const img = engine.renderToImageData(w, h, { params: { ...p.params, lutMix } });
+            ctx.putImageData(img, 0, 0);
+            out[p.id] = c.toDataURL("image/jpeg", 0.8);
+          }
+        } catch {
+          return; // context dropped mid-render: the restore bumps the epoch again
+        }
+      } else {
+        for (const p of presets) out[p.id] = fallbackThumb(item.source!, item.width, item.height, p.params);
       }
       setThumbs(out);
-    }, 180);
+    }, 120);
     return () => clearTimeout(t);
-  }, [item, presets, lutId]);
+  }, [item, presets, lutId, epoch, gpu]);
   return thumbs;
 }
 

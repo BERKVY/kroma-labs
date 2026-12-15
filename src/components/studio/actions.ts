@@ -26,7 +26,9 @@ import { composeForPlatform, exifStamp, outputSize } from "@/engine/canvasFill";
 import { lanczosResize, optimize } from "@/engine/compressorClient";
 import { buildExif } from "@/engine/exifWriter";
 import { MB, resolvePlatform, type PlatformSpec } from "@/engine/smartCompressor";
+import { resolvePhotoPlatform, resolveVideoPlan } from "@/engine/deliveryProfiles";
 import { notify } from "./motion/MotionToast";
+import { brushMaskFor, gateParams, loadLabs } from "./labs";
 
 const uid = () => Math.random().toString(36).slice(2, 10);
 const MAX_FILE_BYTES = 2 * 1024 * MB;
@@ -34,7 +36,7 @@ const MAX_FILE_BYTES = 2 * 1024 * MB;
 // ---------------------------------------------------------------- boot --
 export function hydrate() {
   const custom = loadCustomPresets();
-  store.set({ presets: [...BUILT_IN_PRESETS, ...custom], favorites: loadFavorites() });
+  store.set({ presets: [...BUILT_IN_PRESETS, ...custom], favorites: loadFavorites(), labs: loadLabs() });
 }
 
 // --------------------------------------------------------------- media --
@@ -286,6 +288,44 @@ export function downloadBlob(blob: Blob, name: string) {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
+/** Platform spec after the delivery advisor (philosophy + HandBrake override) is applied. */
+export function deliveryPlatform(s: StudioState, item?: Pick<MediaItem, "width" | "height"> | null): PlatformSpec {
+  const base = resolvePlatform(s.delivery.platformId, s.delivery.aspectLock);
+  return resolvePhotoPlatform(base, s.delivery, item ? { w: item.width, h: item.height } : undefined);
+}
+
+export function videoPlanFor(s: StudioState, durationSec?: number) {
+  const base = resolvePlatform(s.delivery.platformId, s.delivery.aspectLock);
+  const mb = parseFloat(s.delivery.targetMB);
+  return resolveVideoPlan(base, s.delivery, Number.isFinite(mb) && mb > 0.05 ? mb : null, durationSec);
+}
+
+/**
+ * [BETA] X "lossless PNG alpha bypass": one pixel at 254/255 alpha so the file
+ * is a true-colour PNG with transparency. X's 2019 rules flatten transparency
+ * and usually convert large PNGs to JPEG, so this stays experimental.
+ */
+async function encodeAlphaPng(img: ImageData, maxBytes: number): Promise<{ blob: Blob; w: number; h: number; scaled: boolean }> {
+  let src = img;
+  let scaled = false;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const c = document.createElement("canvas");
+    c.width = src.width;
+    c.height = src.height;
+    const ctx = c.getContext("2d")!;
+    const d = new ImageData(new Uint8ClampedArray(src.data), src.width, src.height);
+    d.data[3] = 254; // the micro-alpha pixel (top-left)
+    ctx.putImageData(d, 0, 0);
+    const blob = await new Promise<Blob>((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error("PNG encode failed"))), "image/png"));
+    if (blob.size <= maxBytes || src.width < 640) return { blob, w: src.width, h: src.height, scaled };
+    const f = Math.sqrt(maxBytes / blob.size) * 0.97;
+    const r = await lanczosResize(src, Math.round(src.width * f), Math.round(src.height * f));
+    src = r.image;
+    scaled = true;
+  }
+  throw new Error("PNG could not fit the X 5 MB limit");
+}
+
 export function effectiveMaxBytes(s: StudioState, p: PlatformSpec) {
   const custom = parseFloat(s.delivery.targetMB);
   return Number.isFinite(custom) && custom > 0.05 ? custom * MB : p.maxBytes;
@@ -313,9 +353,10 @@ async function exportImage(item: MediaItem, s: StudioState, p: PlatformSpec): Pr
 
   // 1. Grade at working resolution (grain pinned to delivery pixels).
   setJob({ label: "Rendering grade", progress: 0.1 });
-  engine.setSource(item.source, item.width, item.height);
+  if (!engine.setSource(item.source, item.width, item.height)) throw new Error("GPU unavailable — export needs WebGL2 (retry after the GPU restores)");
+  engine.setBrushMask(brushMaskFor(item.id, s));
   const graded = engine.renderToImageData(item.width, item.height, {
-    params: item.params,
+    params: gateParams(item.params, s),
     grainRes: [target.w, target.h],
   });
 
@@ -333,6 +374,39 @@ async function exportImage(item: MediaItem, s: StudioState, p: PlatformSpec): Pr
     },
     lanczosResize,
   );
+
+  // 2b. [BETA] X lossless PNG path.
+  if (p.id === "x" && s.delivery.pngBypass) {
+    setJob({ label: "Encoding PNG", progress: 0.6, steps: [] });
+    const png = await encodeAlphaPng(comp.image, Math.min(effectiveMaxBytes(s, p), 5 * MB));
+    const notes = ["[BETA] Lossless PNG · 1 px at 254/255 alpha (X may still convert)", "PNG carries no EXIF"];
+    if (png.scaled) notes.push(`Downscaled to ${png.w}×${png.h} to stay under 5 MB`);
+    return {
+      id: uid(),
+      itemId: item.id,
+      kind: "image",
+      url: URL.createObjectURL(png.blob),
+      blob: png.blob,
+      fileName: outName(item, s, p, "png"),
+      bytes: png.blob.size,
+      originalBytes: item.bytes,
+      width: png.w,
+      height: png.h,
+      format: "png",
+      quality: 100,
+      ssim: null,
+      steps: [],
+      encoder: "Canvas PNG (lossless)",
+      resample: comp.resample,
+      platformId: p.id,
+      maxBytes: 5 * MB,
+      overBudget: png.blob.size > 5 * MB,
+      gpsStripped: true,
+      elapsedMs: performance.now() - t0,
+      mode: comp.mode,
+      notes,
+    };
+  }
 
   // 3. Metadata policy.
   const exif =
@@ -395,22 +469,30 @@ async function exportVideoItem(item: MediaItem, s: StudioState, p: PlatformSpec)
   const { exportVideo } = await import("@/engine/videoEngine");
   // Bake the colour grade into a 33³ LUT so ffmpeg reproduces it frame-exact.
   const prev = s.params;
-  engine.setParams(item.params);
+  engine.setParams(gateParams(item.params, s));
   const cube = writeCube(engine.bakeLut(33));
   engine.setParams(prev);
-  const frame = p.frame && (p.id === "ig-story" || p.id === "ig-reels") ? { ...p.frame, mode: s.delivery.fillMode } : undefined;
-  const { blob, probe } = await exportVideo(item.file, {
+  const plan = videoPlanFor(s, item.duration);
+  const frame = plan.frame ? { ...plan.frame, mode: s.delivery.fillMode } : undefined;
+  const mb = parseFloat(s.delivery.targetMB);
+  const { blob, probe, summary } = await exportVideo(item.file, {
     lutCube: cube,
     sanitize: s.delivery.sanitize,
     sharpen: item.params.sharpen,
     vignette: item.params.vignette,
     grain: item.params.grain,
     frame,
+    shortEdge: plan.shortEdge,
+    fpsCap: plan.fpsCap,
+    codec: plan.codec,
+    crf: plan.crf,
+    maxrateMbps: plan.maxrateMbps,
+    targetMB: Number.isFinite(mb) && mb > 0.05 ? mb : null,
     onProgress: (ratio, label) => setJob({ progress: 0.05 + ratio * 0.93, label }),
   });
   const notes = [
-    `${probe.width ?? "?"}×${probe.height ?? "?"} @ ${probe.fps ?? "?"}fps ${probe.codec ?? ""}`.trim(),
-    "H.264 High@4.2 · CRF 18 · yuv420p · BT.709",
+    `Source ${probe.width ?? "?"}×${probe.height ?? "?"} @ ${probe.fps ?? "?"}fps ${probe.codec ?? ""}`.trim(),
+    summary,
   ];
   if (probe.hdr) notes.push("HDR source mapped to BT.709 matrix (no tone-mapping)");
   if (s.delivery.sanitize) notes.push("Container metadata (incl. location) stripped");
@@ -424,12 +506,12 @@ async function exportVideoItem(item: MediaItem, s: StudioState, p: PlatformSpec)
     bytes: blob.size,
     originalBytes: item.bytes,
     width: frame?.w ?? 0,
-    height: frame?.h ?? 1080,
+    height: frame?.h ?? plan.shortEdge ?? 0,
     format: "mp4",
-    quality: 18,
+    quality: plan.crf,
     ssim: null,
     steps: [],
-    encoder: "ffmpeg.wasm libx264",
+    encoder: plan.codec === "hevc" ? "ffmpeg.wasm libx265" : "ffmpeg.wasm libx264",
     resample: "Lanczos · lut3d tetrahedral",
     platformId: p.id,
     maxBytes: 0,
@@ -443,7 +525,7 @@ async function exportVideoItem(item: MediaItem, s: StudioState, p: PlatformSpec)
 
 async function exportOne(item: MediaItem): Promise<ExportResult> {
   const s = store.get();
-  const p = resolvePlatform(s.delivery.platformId, s.delivery.aspectLock);
+  const p = deliveryPlatform(s, item);
   return item.kind === "video" ? exportVideoItem(item, s, p) : exportImage(item, s, p);
 }
 
@@ -451,8 +533,10 @@ function restoreActiveSource() {
   const engine = getEngine();
   const a = activeItem(store.get());
   if (engine && a?.source) {
+    const s = store.get();
     engine.setSource(a.source, a.width, a.height);
-    engine.setParams(store.get().params);
+    engine.setBrushMask(brushMaskFor(a.id, s));
+    engine.setParams(gateParams(s.params, s));
     engine.render();
   }
 }

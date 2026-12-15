@@ -10,6 +10,7 @@ const GLYPH: Record<PlatformId, string> = {
   "ig-portrait": "4:5",
   "ig-square": "1:1",
   "ig-reels": "RL",
+  tiktok: "TT",
   x: "X",
 };
 

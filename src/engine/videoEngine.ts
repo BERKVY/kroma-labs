@@ -1,11 +1,14 @@
 /**
  * ffmpeg.wasm delivery encoder (single-threaded core, self-hosted in /public/ffmpeg).
  *
- * 4K 120/60fps → 1080p60 H.264 High@4.2, CRF 18, yuv420p, BT.709-tagged,
- * +faststart. The live WebGL colour grade is baked into a 33³ LUT and applied
+ * HandBrake-style plan (see deliveryProfiles.ts): exact 9:16 frame or
+ * aspect-fit short edge, fps cap (120 → 60 clean decimation), H.264 High or
+ * HEVC Main, CRF + VBV ceiling or ABR for an exact target MB, yuv420p,
+ * BT.709-tagged, +faststart. The live WebGL colour grade is baked into a 33³ LUT and applied
  * with `lut3d`, so the encoded file matches what you graded on screen.
  */
 import type { FFmpeg } from "@ffmpeg/ffmpeg";
+import { abrKbps, type VideoCodec } from "./deliveryProfiles";
 
 let instance: FFmpeg | null = null;
 let loading: Promise<FFmpeg> | null = null;
@@ -63,8 +66,17 @@ export interface VideoExportOptions {
   sharpen: number; // 0..150 from grade
   vignette: number; // -100..100
   grain: number; // 0..100
-  /** Exact delivery frame + fill strategy (Story / Reels). Omit to fit 1080p. */
+  /** Exact delivery frame + fill strategy (Story / Reels / TikTok). Omit to aspect-fit. */
   frame?: { w: number; h: number; mode: "ambient" | "matte" | "crop" };
+  /** Aspect-fit short edge when no frame (null = keep original size). Default 1080. */
+  shortEdge?: number | null;
+  /** Frame-rate ceiling (null = source cadence, still ≤60 for >61 fps sources). */
+  fpsCap?: number | null;
+  codec?: VideoCodec;
+  crf?: number;
+  maxrateMbps?: number;
+  /** Exact-size mode: ABR bitrate computed from this and the probed duration. */
+  targetMB?: number | null;
   onProgress?: (ratio: number, label: string) => void;
   onLog?: (line: string) => void;
 }
@@ -73,6 +85,8 @@ export interface VideoExportResult {
   blob: Blob;
   probe: VideoProbe;
   args: string[];
+  /** Human-readable encode settings actually used. */
+  summary: string;
 }
 
 export async function exportVideo(file: File, o: VideoExportOptions): Promise<VideoExportResult> {
@@ -97,17 +111,30 @@ export async function exportVideo(file: File, o: VideoExportOptions): Promise<Vi
   const graph = buildVideoGraph(probe, o.frame, o);
   if (o.lutCube) await ff.writeFile("grade.cube", new TextEncoder().encode(o.lutCube));
 
+  const codec = o.codec ?? "h264";
+  const crf = o.crf ?? 18;
+  const outH = o.frame?.h ?? Math.min(probe.width ?? 1920, probe.height ?? 1080);
+  const big = Math.min(o.frame?.w ?? Infinity, o.frame?.h ?? Infinity, o.shortEdge ?? outH) > 1440 || (o.shortEdge === null && outH > 1440);
+  const maxrate = Math.round((o.maxrateMbps ?? (big ? 50 : 20)) * 1000);
+  const abr = abrKbps(o.targetMB, probe.durationSec);
+  const rate = abr
+    ? ["-b:v", `${abr}k`, "-maxrate", `${Math.round(abr * 1.5)}k`, "-bufsize", `${abr * 2}k`]
+    : ["-crf", String(crf), "-maxrate", `${maxrate}k`, "-bufsize", `${maxrate * 2}k`];
+  const level = codec === "hevc" ? (big ? "5.1" : "4.1") : big ? "5.2" : "4.2";
+  const enc =
+    codec === "hevc"
+      ? ["-c:v", "libx265", "-tag:v", "hvc1", "-profile:v", "main", "-preset", "fast", "-x265-params", `level-idc=${level}:pools=none:frame-threads=1:wpp=0:lookahead-slices=0:log-level=error`]
+      : ["-c:v", "libx264", "-profile:v", "high", "-level:v", level, "-preset", "fast"];
+  const summary = `${codec === "hevc" ? "HEVC Main" : "H.264 High"}@${level} · ${abr ? `${(abr / 1000).toFixed(1)} Mb/s ABR (target ${o.targetMB} MB)` : `CRF ${crf} · VBV ≤${maxrate / 1000} Mb/s`} · yuv420p · BT.709`;
+
   const args = [
     "-hide_banner",
     "-i", input,
     "-map", "0:v:0",
     "-map", "0:a:0?",
     "-vf", graph,
-    "-c:v", "libx264",
-    "-profile:v", "high",
-    "-level:v", "4.2",
-    "-preset", "fast",
-    "-crf", "18",
+    ...enc,
+    ...rate,
     "-pix_fmt", "yuv420p",
     "-color_primaries", "bt709",
     "-color_trc", "bt709",
@@ -121,7 +148,7 @@ export async function exportVideo(file: File, o: VideoExportOptions): Promise<Vi
   ];
 
   const onProgress = ({ progress }: { progress: number }) =>
-    o.onProgress?.(Math.max(0, Math.min(1, progress)), "Encoding H.264 High · CRF 18");
+    o.onProgress?.(Math.max(0, Math.min(1, progress)), `Encoding ${codec === "hevc" ? "HEVC" : "H.264"} · ${abr ? "ABR" : `CRF ${crf}`}`);
   const onLog = ({ message }: { message: string }) => o.onLog?.(message);
   ff.on("progress", onProgress);
   ff.on("log", onLog);
@@ -131,7 +158,7 @@ export async function exportVideo(file: File, o: VideoExportOptions): Promise<Vi
     const data = (await ff.readFile("output.mp4")) as Uint8Array;
     const copy = new Uint8Array(data.byteLength);
     copy.set(data);
-    return { blob: new Blob([copy.buffer], { type: "video/mp4" }), probe, args };
+    return { blob: new Blob([copy.buffer], { type: "video/mp4" }), probe, args, summary };
   } finally {
     ff.off("progress", onProgress);
     ff.off("log", onLog);
@@ -146,12 +173,17 @@ export async function exportVideo(file: File, o: VideoExportOptions): Promise<Vi
 export function buildVideoGraph(
   probe: VideoProbe,
   frame: VideoExportOptions["frame"],
-  o: Pick<VideoExportOptions, "lutCube" | "sharpen" | "vignette" | "grain">,
+  o: Pick<VideoExportOptions, "lutCube" | "sharpen" | "vignette" | "grain" | "fpsCap" | "shortEdge">,
 ): string {
   const pre: string[] = [];
-  if (probe.fps && probe.fps > 61) {
-    // 119.88 → 59.94, 120 → 60: clean 2:1 decimation, no judder.
-    pre.push(Math.abs(probe.fps - 119.88) < 0.2 ? "fps=60000/1001" : "fps=60");
+  // Cadence: a cap never up-samples (30 fps stays 30 under a 60 cap).
+  const cap = o.fpsCap ?? 60;
+  if (probe.fps && probe.fps > cap + 1) {
+    // NTSC-family sources (119.88 / 59.94) decimate to the matching 1001 rate: no judder.
+    const ntsc = Math.abs(probe.fps - Math.round(probe.fps)) > 0.05; // 119.88, 59.94, 29.97
+    pre.push(ntsc ? `fps=${cap * 1000}/1001` : `fps=${cap}`);
+  } else if (!probe.fps && o.fpsCap) {
+    pre.push(`fps=${o.fpsCap}`);
   }
   if (o.lutCube) pre.push("lut3d=file=grade.cube:interp=tetrahedral");
 
@@ -159,7 +191,10 @@ export function buildVideoGraph(
   const srcAspect = probe.width && probe.height ? probe.width / probe.height : undefined;
   const sameAspect = frame && srcAspect ? Math.abs(srcAspect - frame.w / frame.h) / (frame.w / frame.h) < 0.015 : false;
   if (!frame) {
-    geometry = "scale='if(gt(iw,ih),-2,min(1080,iw))':'if(gt(iw,ih),min(1080,ih),-2)':flags=lanczos";
+    const e = o.shortEdge === undefined ? 1080 : o.shortEdge;
+    geometry = e
+      ? `scale='if(gt(iw,ih),-2,min(${e},iw))':'if(gt(iw,ih),min(${e},ih),-2)':flags=lanczos`
+      : "scale=trunc(iw/2)*2:trunc(ih/2)*2";
   } else if (frame.mode === "crop" || sameAspect) {
     geometry = `scale=${frame.w}:${frame.h}:force_original_aspect_ratio=increase:flags=lanczos,crop=${frame.w}:${frame.h},setsar=1`;
   } else if (frame.mode === "ambient") {

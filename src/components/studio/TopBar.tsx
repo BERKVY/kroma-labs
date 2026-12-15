@@ -1,6 +1,6 @@
 "use client";
 
-import { MonitorSmartphone, Moon, Send, Sun } from "lucide-react";
+import { FlaskConical, MonitorSmartphone, Moon, Send, Sun } from "lucide-react";
 import { useTheme } from "next-themes";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -69,6 +69,14 @@ export function TopBar() {
             </Button>
           </TooltipTrigger>
           <TooltipContent>Device &amp; Media Hub — iPhone Wi-Fi, USB-C, paste</TooltipContent>
+        </Tooltip>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button variant="ghost" size="icon-sm" aria-label="KROMA Labs (BETA / WIP)" onClick={() => store.set({ labsOpen: true })}>
+              <FlaskConical />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>🧪 KROMA Labs — BETA / WIP tools</TooltipContent>
         </Tooltip>
         <Tooltip>
           <TooltipTrigger asChild>
